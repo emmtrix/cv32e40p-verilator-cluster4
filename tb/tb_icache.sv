@@ -121,7 +121,13 @@ module tb_icache #(
             logic              touch_en;
             logic [SET_W-1:0]  touch_set;
             logic [WAY_W-1:0]  touch_way;
+            logic              touch_en_q;
+            logic [SET_W-1:0]  touch_set_q;
+            logic [WAY_W-1:0]  touch_way_q;
             logic [WAY_W-1:0]  touch_age;
+            logic [SETS-1:0]   touch_dec;
+            logic [WAY_W-1:0]  lru_way;
+            logic [WAY_W-1:0]  next_lru_way;
             logic              valid_clr;
             logic              valid_set;
 
@@ -182,9 +188,21 @@ module tb_icache #(
 
             assign look_miss = look_valid_q && !look_hit;
 
-            // Victim: first invalid way, otherwise the least recently used one.
+            // Victim: first invalid way, otherwise the least recently used
+            // one. The LRU update of the previous cycle is still pending in
+            // touch_*_q; if it makes the LRU way of this set the most recently
+            // used one, the next-oldest way becomes the victim.
             always_comb begin
                 logic found;
+                lru_way      = '0;
+                next_lru_way = '0;
+                for (int w = 0; w < WAYS; w++) begin
+                    if (age_q[look_set][w] == WAY_W'(WAYS - 1))
+                        lru_way = WAY_W'(w);
+                    if (WAYS > 1 && age_q[look_set][w] == WAY_W'(WAYS - 2))
+                        next_lru_way = WAY_W'(w);
+                end
+
                 found      = 1'b0;
                 victim_way = '0;
                 for (int w = 0; w < WAYS; w++) begin
@@ -193,11 +211,11 @@ module tb_icache #(
                         victim_way = WAY_W'(w);
                     end
                 end
-                for (int w = 0; w < WAYS; w++) begin
-                    if (!found && age_q[look_set][w] == WAY_W'(WAYS - 1)) begin
-                        found      = 1'b1;
-                        victim_way = WAY_W'(w);
-                    end
+                if (!found) begin
+                    if (WAYS > 1 && touch_en_q && touch_set_q == look_set && touch_way_q == lru_way)
+                        victim_way = next_lru_way;
+                    else
+                        victim_way = lru_way;
                 end
             end
 
@@ -226,18 +244,14 @@ module tb_icache #(
             assign valid_clr = (state_q == S_REFILL) && !install;
             assign valid_set = install;
 
-            logic [SETS-1:0] look_dec;
             logic [SETS-1:0] fill_dec;
-            logic [SETS-1:0] touch_dec;
 
             always_comb begin
                 for (int s = 0; s < SETS; s++) begin
-                    look_dec[s] = (SET_W'(s) == look_set);
-                    fill_dec[s] = (SET_W'(s) == fill_set);
+                    fill_dec[s]  = (SET_W'(s) == fill_set);
+                    touch_dec[s] = (SET_W'(s) == touch_set_q);
                 end
             end
-
-            assign touch_dec = look_hit ? look_dec : fill_dec;
 
             always_ff @(posedge clk_i or negedge rst_ni) begin
                 if (!rst_ni) begin
@@ -258,24 +272,41 @@ module tb_icache #(
 
             // LRU update: a hit or an installed line becomes most recently used.
             // Hits happen only in S_IDLE and installs only in S_REFILL, so at
-            // most one of them touches the LRU state per cycle.
+            // most one of them touches the LRU state per cycle. The update is
+            // registered and applied one cycle later, which keeps the tag
+            // compare out of the age update logic; the victim selection above
+            // accounts for the pending update.
             assign touch_en  = look_hit || install;
             assign touch_set = look_hit ? look_set : fill_set;
             assign touch_way = look_hit ? hit_way : fill_way_q;
-            assign touch_age = age_q[touch_set][touch_way];
+            assign touch_age = age_q[touch_set_q][touch_way_q];
+
+            always_ff @(posedge clk_i or negedge rst_ni) begin
+                if (!rst_ni) begin
+                    touch_en_q  <= 1'b0;
+                    touch_set_q <= '0;
+                    touch_way_q <= '0;
+                end else begin
+                    touch_en_q <= touch_en;
+                    if (touch_en) begin
+                        touch_set_q <= touch_set;
+                        touch_way_q <= touch_way;
+                    end
+                end
+            end
 
             always_ff @(posedge clk_i or negedge rst_ni) begin
                 if (!rst_ni) begin
                     for (int s = 0; s < SETS; s++)
                         for (int w = 0; w < WAYS; w++)
                             age_q[s][w] <= WAY_W'(w);
-                end else if (touch_en) begin
+                end else if (touch_en_q) begin
                     // Constant indices only: a variable-index write to the
                     // packed array would synthesize to wide shifters.
                     for (int s = 0; s < SETS; s++) begin
                         if (touch_dec[s]) begin
                             for (int w = 0; w < WAYS; w++) begin
-                                if (WAY_W'(w) == touch_way)
+                                if (WAY_W'(w) == touch_way_q)
                                     age_q[s][w] <= '0;
                                 else if (age_q[s][w] < touch_age)
                                     age_q[s][w] <= age_q[s][w] + 1'b1;
