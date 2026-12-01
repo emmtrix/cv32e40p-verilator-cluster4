@@ -36,6 +36,14 @@ jobs:
           sudo install -m 0755 /tmp/sv2v/sv2v-Linux/sv2v /usr/local/bin/sv2v
           sv2v --version
 
+      # Builds the firmware that is preloaded into the shared RAM.
+      - name: Install CORE-V toolchain
+        run: |
+          wget -q https://buildbot.embecosm.com/job/corev-gcc-ubuntu2204/47/artifact/corev-openhw-gcc-ubuntu2204-20240530.tar.gz -O /tmp/corev-openhw-gcc.tar.gz
+          sudo mkdir -p /opt/corev
+          sudo tar -xzf /tmp/corev-openhw-gcc.tar.gz -C /opt/corev --strip-components=1
+          /opt/corev/bin/riscv32-corev-elf-gcc --version
+
       - name: Synthesize for ULX3S
         run: make synth-ulx3s
 
