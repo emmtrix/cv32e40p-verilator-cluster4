@@ -66,7 +66,6 @@ module mm_ram
      input logic                          irq_ack_i,
      output logic [IRQ_WIDTH-1:0]         irq_o,
 
-    input logic [31:0]                   pc_core_id_i,
     input logic [31:0]                   data_core_id_i,
 
      output logic                         debug_req_o,
@@ -88,7 +87,6 @@ module mm_ram
     localparam int                        RND_STALL_DATA_GNT    = 7;
     localparam int                        RND_STALL_DATA_VALID  = 9;
 
-    localparam int                        RND_IRQ_ID     = 31;
     localparam int                        EU_BAR_IRQ_ID  = 30;
 
     localparam int                        MMADDR_PRINT      = 32'h1000_0000;
@@ -209,9 +207,6 @@ module mm_ram
     logic                          eu_read_wait;
     logic [31:0]                   eu_read_rdata;
     logic                          eu_bar_irq;
-
-    //random or monitor interrupt request
-    logic                          rnd_irq;
 
 `ifndef SYNTHESIS
     // used by dump_signature methods
@@ -600,7 +595,7 @@ module mm_ram
     end
 `endif
 
-    assign irq_o    = irq_q | (rnd_irq << RND_IRQ_ID) | (eu_bar_irq << EU_BAR_IRQ_ID);
+    assign irq_o    = irq_q | (eu_bar_irq << EU_BAR_IRQ_ID);
 
     // Set irq vector to timer_irq_mask_q when timer counts down
     // irq bit cleared when acknowledged
@@ -936,33 +931,6 @@ module mm_ram
     .max_stall_i        ( rnd_stall_regs[RND_STALL_DATA_MAX]  ),
     .gnt_stall_i        ( rnd_stall_regs[RND_STALL_DATA_GNT]  )
     );
-
-`ifndef TB_NO_UVM
-    riscv_random_interrupt_generator
-    random_interrupt_generator_i
-    (
-      .rst_ni            ( rst_ni                                       ),
-      .clk_i             ( clk_i                                        ),
-      .irq_i             ( 1'b0                                         ),
-      .irq_id_i          ( '0                                           ),
-      .irq_ack_i         ( irq_ack_i == 1'b1 && irq_id_i == RND_IRQ_ID  ),
-      .irq_ack_o         (                                              ),
-      .irq_o             ( rnd_irq                                      ),
-      .irq_id_o          ( /*disconnected, always generate RND_IRQ_ID*/ ),
-      .irq_mode_i        ( rnd_stall_regs[10]                           ),
-      .irq_min_cycles_i  ( rnd_stall_regs[11]                           ),
-      .irq_max_cycles_i  ( rnd_stall_regs[12]                           ),
-      .irq_min_id_i      ( RND_IRQ_ID                                   ),
-      .irq_max_id_i      ( RND_IRQ_ID                                   ),
-      .irq_act_id_o      (                                              ),
-      .irq_id_we_o       (                                              ),
-      .irq_pc_id_i       ( pc_core_id_i                                 ),
-      .irq_pc_trig_i     ( rnd_stall_regs[13]                           )
-    );
-`else
-    // The reduced testbench has no random interrupt generator.
-    assign rnd_irq = 1'b0;
-`endif
 
 endmodule // ram
 

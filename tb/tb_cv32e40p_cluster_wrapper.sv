@@ -54,7 +54,6 @@ module tb_cv32e40p_cluster_wrapper #(
     logic [4:0]                    irq_id_shared;
     logic                          irq_ack_shared;
     logic                          debug_req_shared;
-    logic [31:0]                   instr_pc_shared;
 
     logic [NUM_CORES-1:0][31:0]                 core_irq;
     logic [NUM_CORES-1:0]                       core_irq_ack;
@@ -153,12 +152,6 @@ module tb_cv32e40p_cluster_wrapper #(
         .req_idx_o  (data_req_idx),
         .req_valid_o(data_req_valid)
     );
-
-    // Address on the shared fetch port. With instruction caches enabled these
-    // are line refill addresses, not core fetch PCs, and cache hits never
-    // appear here. Its only consumer (mm_ram's PC-triggered random interrupt
-    // generator) is compiled out under Verilator.
-    assign instr_pc_shared = instr_req_valid ? core_instr_req[instr_req_idx].addr : '0;
 
     assign data_req_is_spm =
         (data_shared_req.addr >= SPM_BASE_ADDR) &&
@@ -282,7 +275,6 @@ module tb_cv32e40p_cluster_wrapper #(
         .irq_ack_i      (irq_ack_shared),
         .irq_o          (irq_shared),
 
-        .pc_core_id_i   (instr_pc_shared),
         .data_core_id_i (data_req_valid ? {{(32-CORE_IDX_W){1'b0}}, data_req_idx} : '0),
 
         .debug_req_o    (debug_req_shared),
