@@ -1,0 +1,63 @@
+name: Yosys Synthesis
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  SV2V_VERSION: v0.0.13
+  SV2V_SHA256: 552799a1d76cd177b9b4cc63a3e77823a3d2a6eb4ec006569288abeff28e1ff8
+
+jobs:
+  yosys-synth:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install Yosys
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y yosys
+          yosys -V
+
+      - name: Install sv2v
+        run: |
+          wget -q "https://github.com/zachjs/sv2v/releases/download/${SV2V_VERSION}/sv2v-Linux.zip" -O /tmp/sv2v-Linux.zip
+          echo "${SV2V_SHA256}  /tmp/sv2v-Linux.zip" | sha256sum -c -
+          unzip -q /tmp/sv2v-Linux.zip -d /tmp/sv2v
+          sudo install -m 0755 /tmp/sv2v/sv2v-Linux/sv2v /usr/local/bin/sv2v
+          sv2v --version
+
+      - name: Synthesize to generic gates
+        run: make synth
+
+      - name: Report cell counts
+        if: always()
+        run: |
+          if [ -f build/synth/tb_top_verilator.stat.txt ]; then
+            {
+              echo '## Yosys generic synthesis'
+              echo '```'
+              sed -n '/=== design hierarchy ===/,$p' build/synth/tb_top_verilator.stat.txt \
+                | sed -n '/Number of wires/,$p'
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload synthesis results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: yosys-synth
+          path: |
+            build/synth/tb_top_verilator.stat.txt
+            build/synth/yosys.log
+            build/synth/tb_top_verilator.gates.v
+          if-no-files-found: ignore
