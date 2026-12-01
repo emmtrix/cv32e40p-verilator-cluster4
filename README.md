@@ -157,8 +157,10 @@ openFPGALoader -b ulx3s build/ulx3s/ulx3s_top.bit
 screen /dev/ttyUSB0 115200     # Ctrl-A K Y to quit
 ```
 
-All harts run `main`, so the output of several cores interleaves character by
-character, as in simulation. Press PWR to rerun the firmware.
+Press PWR to run the firmware again. The startup code does not rely on what a
+previous run left in RAM: hart 0 copies the initialized data from its load
+image (placed after `.bss` by `bsp/link.ld`) and clears `.bss` at every boot,
+and the other harts wait for it on the event unit, which the reset clears.
 
 Differences from the simulated cluster:
 

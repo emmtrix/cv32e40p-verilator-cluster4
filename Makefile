@@ -108,8 +108,8 @@ $(BSP_LIB): $(BSP_OBJS)
 $(FW_BUILD_DIR)/%.o: bsp/%.S | $(FW_BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(FW_BUILD_DIR)/%.o: bsp/%.c | $(FW_BUILD_DIR)
-	$(CC) $(CFLAGS) -c $< -o $@
+$(FW_BUILD_DIR)/%.o: bsp/%.c sw/cluster_sync.h | $(FW_BUILD_DIR)
+	$(CC) $(CFLAGS) -I sw -c $< -o $@
 
 $(APP_OBJ): $(APP_SRC) sw/cluster_sync.h $(STACK_SIZE_STAMP) | $(FW_BUILD_DIR)
 	$(CC) $(CFLAGS) -DCL_STACK_SIZE=$(STACK_SIZE) -I bsp -I sw -c $< -o $@

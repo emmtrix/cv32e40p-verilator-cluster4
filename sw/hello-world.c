@@ -27,6 +27,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+#include "cluster_sync.h"
+
 //FIXME: the core tb does not have the ability to select PULP/NO_PULP at
 //       compile-time, so we set a default MISA to NO_PULP value.  This
 //       needs to be fixed, but for now does not affect UVM env.
@@ -45,6 +47,10 @@ int main(int argc, char *argv[])
 {
     unsigned int misa_rval, mvendorid_rval, marchid_rval, mimpid_rval, mxl;
              int reserved, tentative, nonstd, user, super;
+
+    /* Only core 0 prints; the other harts park after returning from main. */
+    if (cl_read_mhartid() != 0u)
+        return EXIT_SUCCESS;
 
     mxl = 0; reserved = 0; tentative = 0; nonstd = 0; user = 0; super = 0;
 
