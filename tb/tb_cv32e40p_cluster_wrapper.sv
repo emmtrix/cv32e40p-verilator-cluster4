@@ -17,13 +17,21 @@ module tb_cv32e40p_cluster_wrapper #(
     parameter bit          ICACHE_ENABLE = 1'b1,
     parameter int unsigned ICACHE_SIZE_BYTES = 4096,
     parameter int unsigned ICACHE_LINE_BYTES = 16,
-    parameter int unsigned ICACHE_WAYS = 2
+    parameter int unsigned ICACHE_WAYS = 2,
+    // Optional $readmemh image preloaded into the shared RAM.
+    parameter string       RAM_INIT_FILE = "",
+    // UART output of the print register (see tb_char_out).
+    parameter bit          UART_ENABLE = 1'b0,
+    parameter int unsigned UART_CLK_HZ = 25_000_000,
+    parameter int unsigned UART_BAUD = 115_200
 ) (
     input  logic clk_i,
     input  logic rst_ni,
     input  logic fetch_enable_i,
     output logic [31:0] exit_value_o,
-    output logic exit_valid_o
+    output logic exit_valid_o,
+    // Print register output as UART (8N1); idle high without UART_ENABLE.
+    output logic uart_tx_o
 );
 
     localparam int unsigned CORE_IDX_W = (NUM_CORES > 1) ? $clog2(NUM_CORES) : 1;
@@ -246,7 +254,11 @@ module tb_cv32e40p_cluster_wrapper #(
     mm_ram #(
         .RAM_ADDR_WIDTH    (RAM_ADDR_WIDTH),
         .INSTR_RDATA_WIDTH (INSTR_RDATA_WIDTH),
-        .NUM_CORES         (NUM_CORES)
+        .NUM_CORES         (NUM_CORES),
+        .RAM_INIT_FILE     (RAM_INIT_FILE),
+        .UART_ENABLE       (UART_ENABLE),
+        .UART_CLK_HZ       (UART_CLK_HZ),
+        .UART_BAUD         (UART_BAUD)
     ) ram_i (
         .clk_i          (clk_i),
         .rst_ni         (rst_ni),
@@ -271,7 +283,9 @@ module tb_cv32e40p_cluster_wrapper #(
         .data_core_id_i (mm_ram_req.req ? {{(32-CORE_IDX_W){1'b0}}, mm_ram_core_idx} : '0),
 
         .exit_valid_o   (exit_valid_o),
-        .exit_value_o   (exit_value_o)
+        .exit_value_o   (exit_value_o),
+
+        .uart_tx_o      (uart_tx_o)
     );
 
 endmodule

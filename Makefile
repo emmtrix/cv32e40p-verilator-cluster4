@@ -55,6 +55,7 @@ SV_TB_SRCS := \
 	tb/rr_arbiter.sv \
 	tb/tb_req_slice.sv \
 	tb/tb_event_unit.sv \
+	tb/tb_char_out.sv \
 	tb/tb_shared_latency_pipe.sv \
 	tb/tb_icache.sv \
 	tb/mm_ram.sv \
@@ -183,6 +184,9 @@ ULX3S_FREQ ?= 25
 ULX3S_RAM_ADDR_WIDTH ?= 17
 ULX3S_SPM_ADDR_WIDTH ?= 14
 ULX3S_ICACHE ?= 0
+ULX3S_BAUD ?= 115200
+# Firmware preloaded into the shared RAM (sw/$(ULX3S_APP).c); empty for none.
+ULX3S_APP ?= hello-world
 ULX3S_NEXTPNR_FLAGS ?=
 ULX3S_TOP := ulx3s_top
 ULX3S_DIR := synth/ulx3s
@@ -201,7 +205,8 @@ ULX3S_PNR_REPORT := $(ULX3S_BUILD_DIR)/nextpnr.report.json
 ULX3S_BIT := $(ULX3S_BUILD_DIR)/$(ULX3S_TOP).bit
 ULX3S_PARAMS := RAM_ADDR_WIDTH=$(ULX3S_RAM_ADDR_WIDTH) SPM_ADDR_WIDTH=$(ULX3S_SPM_ADDR_WIDTH) \
 	ICACHE_ENABLE=$(ULX3S_ICACHE) ICACHE_SIZE_BYTES=$(ICACHE_SIZE) \
-	ICACHE_LINE_BYTES=$(ICACHE_LINE) ICACHE_WAYS=$(ICACHE_WAYS)
+	ICACHE_LINE_BYTES=$(ICACHE_LINE) ICACHE_WAYS=$(ICACHE_WAYS) UART_BAUD=$(ULX3S_BAUD)
+ULX3S_FW_HEX := $(if $(ULX3S_APP),$(FW_BUILD_DIR)/$(ULX3S_APP).hex)
 ULX3S_PARAMS_STAMP := $(ULX3S_BUILD_DIR)/params.stamp
 ULX3S_PNR_STAMP := $(ULX3S_BUILD_DIR)/pnr.stamp
 
@@ -212,7 +217,16 @@ pnr-ulx3s: $(ULX3S_CONFIG)
 bit-ulx3s: $(ULX3S_BIT)
 
 $(ULX3S_PARAMS_STAMP): FORCE | $(ULX3S_BUILD_DIR)
-	@echo '$(ULX3S_PARAMS)' | cmp -s - $@ || echo '$(ULX3S_PARAMS)' > $@
+	@echo '$(ULX3S_PARAMS) $(ULX3S_FW_HEX)' | cmp -s - $@ || echo '$(ULX3S_PARAMS) $(ULX3S_FW_HEX)' > $@
+
+# The firmware for the FPGA image may be a different app than APP, so it is
+# built by a sub-make; the hex only changes when the firmware does.
+ifneq ($(ULX3S_FW_HEX),)
+ifneq ($(ULX3S_APP),$(APP))
+$(ULX3S_FW_HEX): FORCE
+	$(MAKE) APP=$(ULX3S_APP) firmware
+endif
+endif
 
 $(ULX3S_PNR_STAMP): FORCE | $(ULX3S_BUILD_DIR)
 	@echo '$(ULX3S_DEVICE) $(ULX3S_PACKAGE) $(ULX3S_FREQ) $(ULX3S_NEXTPNR_FLAGS)' | cmp -s - $@ || \
@@ -224,11 +238,12 @@ $(ULX3S_SV2V_OUT): $(ULX3S_RTL_SRCS) $(SV_TB_SRCS) $(ULX3S_SRCS) $(MANIFEST) | $
 
 ULX3S_YOSYS_CMDS := \
 	read_verilog -DSYNTHESIS $(ULX3S_SV2V_OUT); \
+	$(if $(ULX3S_FW_HEX),chparam -set RAM_INIT_FILE "$(ULX3S_FW_HEX)" $(ULX3S_TOP);) \
 	hierarchy -check -top $(ULX3S_TOP) $(subst =, ,$(addprefix -chparam=,$(ULX3S_PARAMS))); \
 	synth_ecp5 -abc9 -top $(ULX3S_TOP) -json $(ULX3S_JSON); \
 	tee -o $(ULX3S_STAT) stat -top $(ULX3S_TOP)
 
-$(ULX3S_JSON): $(ULX3S_SV2V_OUT) $(ULX3S_PARAMS_STAMP)
+$(ULX3S_JSON): $(ULX3S_SV2V_OUT) $(ULX3S_PARAMS_STAMP) $(ULX3S_FW_HEX)
 	$(YOSYS) -q -l $(ULX3S_SYNTH_LOG) -p '$(ULX3S_YOSYS_CMDS)'
 
 $(ULX3S_CONFIG): $(ULX3S_JSON) $(ULX3S_LPF) $(ULX3S_PNR_STAMP)

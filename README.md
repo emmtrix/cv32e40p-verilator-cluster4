@@ -19,7 +19,7 @@ Address decoding lives in `tb/mm_ram.sv`, `tb/tb_cv32e40p_cluster_core.sv` and `
 | Address range | Size | Target |
 |---|---|---|
 | `0x0000_0000` - `0x03FF_FFFF` | 64 MiB | Shared RAM: vectors at `0x0`, boot at `0x80`, code/data, heap (linker uses the first 4 MiB) |
-| `0x1000_0000` | 4 B | Print (stdout) |
+| `0x1000_0000` | 4 B | Print (`tb/tb_char_out.sv`: stdout in simulation, UART on the ULX3S) |
 | `0x1500_2000` - `0x1500_2084` | | Event unit (barriers) |
 | `0x1500_3000` - `0x1500_3018` | | Per-core DMA (each core sees its own engine) |
 | `0x1800_0000` + n * `0x8_0000` | 256 KiB | Scratchpad of core n (n = 0..3) |
@@ -93,7 +93,7 @@ This behavior is documented in CV32E40P sleep docs:
 - `make APP=barrier-skew-demo run MAXCYCLES=20000000` : barrier stress test with one slow hart and other fast harts
 - `make verilate` : compile RTL/testbench with Verilator
 - `make synth` : synthesize the cluster to generic gates with Yosys (see below)
-- `make synth-ulx3s` / `make pnr-ulx3s` : synthesize and place & route the cluster for the ULX3S FPGA board (see below)
+- `make synth-ulx3s` / `make pnr-ulx3s` / `make bit-ulx3s` : synthesize, place & route and pack a bitstream of the cluster for the ULX3S FPGA board (see below)
 - `make run MAXCYCLES=5000000` : run with a custom cycle limit
 - `make APP=scratchpad-demo run STACK_SIZE=8192` : run with an 8 KiB per-core stack
 - `make APP=stack-overflow-test run` : overflow hart 1's stack into the guard gap (expected to stop with `UNMAPPED WRITE ACCESS`)
@@ -138,8 +138,29 @@ Outputs in `build/synth/`:
 The top level is `synth/ulx3s/ulx3s_top.sv`, with the pin constraints in
 `synth/ulx3s/ulx3s.lpf`. It runs the cluster from the 25 MHz oscillator; the
 PWR button (`btn[0]`) resets it, and the LEDs show exit seen (0), exit code 0
-(1), exit code not 0 (2) and a heartbeat (7). Differences from
-the simulated cluster:
+(1), exit code not 0 (2) and a heartbeat (7).
+
+The firmware `sw/$(ULX3S_APP).c` (default `hello-world`) is built and
+preloaded into the shared RAM's block RAM, so the cores start running it after
+configuration and after each reset. Changing the firmware means rebuilding the
+bitstream.
+
+Characters written to the print register go out on the FTDI USB serial port
+(`ftdi_rxd`, 115200 8N1 by default): the character output device
+`tb/tb_char_out.sv` has a UART transmitter with a 16-byte FIFO that the ULX3S
+top enables (`UART_ENABLE`); cores that print while the FIFO is full stall
+until there is room. In simulation the UART is off and characters only go to
+stdout. To watch the output, e.g.:
+
+```sh
+openFPGALoader -b ulx3s build/ulx3s/ulx3s_top.bit
+screen /dev/ttyUSB0 115200     # Ctrl-A K Y to quit
+```
+
+All harts run `main`, so the output of several cores interleaves character by
+character, as in simulation. Press PWR to rerun the firmware.
+
+Differences from the simulated cluster:
 
 - The memories are shrunk to fit into block RAM: 128 KiB shared RAM and 16 KiB
   per scratchpad by default. The address map stays the same; the scratchpad
@@ -152,7 +173,9 @@ the simulated cluster:
   (`FPU=1`, `ZFINX=0`) are not supported.
 - The icaches are off by default (`ULX3S_ICACHE=0`) because Yosys maps their
   arrays to flip-flops, which would not fit.
-- The RAM starts out empty; there is no firmware loading yet.
+- The firmware is part of the bitstream instead of being loaded with
+  `+firmware=`; it must fit into the shrunk RAM, and the stack
+  (`STACK_SIZE`) into the shrunk scratchpad.
 
 Variables:
 
@@ -163,6 +186,8 @@ Variables:
 | `ULX3S_RAM_ADDR_WIDTH` | `17` | log2 of the shared RAM size in bytes |
 | `ULX3S_SPM_ADDR_WIDTH` | `14` | log2 of each scratchpad's size in bytes |
 | `ULX3S_ICACHE` | `0` | Enable the icaches (`ICACHE_SIZE`, `ICACHE_LINE`, `ICACHE_WAYS` apply) |
+| `ULX3S_APP` | `hello-world` | Firmware (`sw/<app>.c`) preloaded into the shared RAM; empty for none |
+| `ULX3S_BAUD` | `115200` | UART baud rate of the print output |
 | `ULX3S_NEXTPNR_FLAGS` | | Extra nextpnr-ecp5 arguments, e.g. `--seed 2` |
 
 Outputs in `build/ulx3s/`:

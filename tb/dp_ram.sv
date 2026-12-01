@@ -16,7 +16,10 @@
 
 module dp_ram #(
     parameter int unsigned ADDR_WIDTH        = 8,
-    parameter int unsigned INSTR_RDATA_WIDTH = 32
+    parameter int unsigned INSTR_RDATA_WIDTH = 32,
+    // Optional $readmemh image (32-bit words) loaded at elaboration, e.g. to
+    // preload the block RAM for an FPGA build.
+    parameter string       INIT_FILE         = ""
 ) (
     input  logic                         clk_i,
 
@@ -41,6 +44,11 @@ module dp_ram #(
     logic [31:0]           mem [WORDS];
     logic [ADDR_WIDTH-3:0] word_a;
     logic [ADDR_WIDTH-3:0] word_b;
+
+    initial begin
+        if (INIT_FILE != "")
+            $readmemh(INIT_FILE, mem);
+    end
 
     assign word_a = addr_a_i[ADDR_WIDTH-1:2];
     assign word_b = addr_b_i[ADDR_WIDTH-1:2];

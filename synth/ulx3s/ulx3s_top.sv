@@ -8,6 +8,10 @@
 // btn[0] (PWR, active low) resets the cluster; a power-on reset is generated
 // after configuration as well.
 //
+// The print register (0x1000_0000) goes out on the FTDI UART (ftdi_rxd,
+// 115200 8N1 by default, see tb_char_out); cores stall on print writes while
+// its FIFO is full.
+//
 // LEDs: 0 exit seen, 1 exit code 0, 2 exit code not 0,
 //       7 heartbeat (about 1.5 Hz).
 
@@ -17,11 +21,15 @@ module ulx3s_top #(
     parameter bit          ICACHE_ENABLE     = 1'b0,
     parameter int unsigned ICACHE_SIZE_BYTES = 4096,
     parameter int unsigned ICACHE_LINE_BYTES = 16,
-    parameter int unsigned ICACHE_WAYS       = 2
+    parameter int unsigned ICACHE_WAYS       = 2,
+    parameter int unsigned UART_BAUD         = 115_200,
+    // Firmware image ($readmemh, 32-bit words) preloaded into the shared RAM.
+    parameter string       RAM_INIT_FILE     = ""
 ) (
     input  logic       clk_25mhz,
     input  logic [6:0] btn,
     output logic [7:0] led,
+    output logic       ftdi_rxd,   // UART TX towards the FTDI chip
     output logic       wifi_gpio0
 );
 
@@ -56,13 +64,18 @@ module ulx3s_top #(
         .ICACHE_ENABLE    (ICACHE_ENABLE),
         .ICACHE_SIZE_BYTES(ICACHE_SIZE_BYTES),
         .ICACHE_LINE_BYTES(ICACHE_LINE_BYTES),
-        .ICACHE_WAYS      (ICACHE_WAYS)
+        .ICACHE_WAYS      (ICACHE_WAYS),
+        .RAM_INIT_FILE    (RAM_INIT_FILE),
+        .UART_ENABLE      (1'b1),
+        .UART_CLK_HZ      (25_000_000),
+        .UART_BAUD        (UART_BAUD)
     ) cluster_i (
         .clk_i         (clk),
         .rst_ni        (rst_n_q),
         .fetch_enable_i(1'b1),
         .exit_valid_o  (exit_valid),
-        .exit_value_o  (exit_value)
+        .exit_value_o  (exit_value),
+        .uart_tx_o     (ftdi_rxd)
     );
 
     // The exit request is a single-cycle pulse; hold it for the LEDs.

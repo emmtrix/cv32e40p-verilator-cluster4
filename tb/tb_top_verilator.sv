@@ -70,7 +70,9 @@ module tb_top_verilator #(
         .rst_ni(rst_ni),
         .fetch_enable_i(fetch_enable_i),
         .exit_valid_o(exit_valid_o),
-        .exit_value_o(exit_value_o)
+        .exit_value_o(exit_value_o),
+        // The print register goes to stdout; the UART is off.
+        .uart_tx_o()
     );
 
 endmodule
