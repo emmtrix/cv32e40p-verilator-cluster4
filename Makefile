@@ -174,8 +174,8 @@ $(SYNTH_NETLIST): $(SYNTH_SV2V_OUT) $(SYNTH_SCRIPT) $(VERI_PARAMS_STAMP)
 
 # Synthesis and place & route for the ULX3S board (Lattice ECP5) with Yosys and
 # nextpnr-ecp5. The memories are shrunk to fit into block RAM, and the
-# simulation clock gate is replaced by a pass-through. The icaches are off by
-# default because Yosys currently maps their arrays to flip-flops.
+# simulation clock gate is replaced by a pass-through. The icache settings
+# (ICACHE, ICACHE_SIZE, ...) are the same as for simulation.
 NEXTPNR_ECP5 ?= nextpnr-ecp5
 ECPPACK ?= ecppack
 ULX3S_DEVICE ?= 85k
@@ -183,7 +183,6 @@ ULX3S_PACKAGE ?= CABGA381
 ULX3S_FREQ ?= 25
 ULX3S_RAM_ADDR_WIDTH ?= 17
 ULX3S_SPM_ADDR_WIDTH ?= 14
-ULX3S_ICACHE ?= 0
 ULX3S_BAUD ?= 115200
 # Firmware preloaded into the shared RAM (sw/$(ULX3S_APP).c); empty for none.
 ULX3S_APP ?= hello-world
@@ -204,7 +203,7 @@ ULX3S_PNR_LOG := $(ULX3S_BUILD_DIR)/nextpnr.log
 ULX3S_PNR_REPORT := $(ULX3S_BUILD_DIR)/nextpnr.report.json
 ULX3S_BIT := $(ULX3S_BUILD_DIR)/$(ULX3S_TOP).bit
 ULX3S_PARAMS := RAM_ADDR_WIDTH=$(ULX3S_RAM_ADDR_WIDTH) SPM_ADDR_WIDTH=$(ULX3S_SPM_ADDR_WIDTH) \
-	ICACHE_ENABLE=$(ULX3S_ICACHE) ICACHE_SIZE_BYTES=$(ICACHE_SIZE) \
+	ICACHE_ENABLE=$(ICACHE) ICACHE_SIZE_BYTES=$(ICACHE_SIZE) \
 	ICACHE_LINE_BYTES=$(ICACHE_LINE) ICACHE_WAYS=$(ICACHE_WAYS) UART_BAUD=$(ULX3S_BAUD)
 ULX3S_FW_HEX := $(if $(ULX3S_APP),$(FW_BUILD_DIR)/$(ULX3S_APP).hex)
 ULX3S_PARAMS_STAMP := $(ULX3S_BUILD_DIR)/params.stamp

@@ -171,8 +171,6 @@ Differences from the simulated cluster:
   (`synth/ulx3s/cv32e40p_fpga_register_file.sv`), which saves about 3.5k LUTs
   per core. It reads as 0 after reset like the original; FP registers
   (`FPU=1`, `ZFINX=0`) are not supported.
-- The icaches are off by default (`ULX3S_ICACHE=0`) because Yosys maps their
-  arrays to flip-flops, which would not fit.
 - The firmware is part of the bitstream instead of being loaded with
   `+firmware=`; it must fit into the shrunk RAM, and the stack
   (`STACK_SIZE`) into the shrunk scratchpad.
@@ -185,7 +183,6 @@ Variables:
 | `ULX3S_FREQ` | `25` | Target clock frequency in MHz for nextpnr |
 | `ULX3S_RAM_ADDR_WIDTH` | `17` | log2 of the shared RAM size in bytes |
 | `ULX3S_SPM_ADDR_WIDTH` | `14` | log2 of each scratchpad's size in bytes |
-| `ULX3S_ICACHE` | `0` | Enable the icaches (`ICACHE_SIZE`, `ICACHE_LINE`, `ICACHE_WAYS` apply) |
 | `ULX3S_APP` | `hello-world` | Firmware (`sw/<app>.c`) preloaded into the shared RAM; empty for none |
 | `ULX3S_BAUD` | `115200` | UART baud rate of the print output |
 | `ULX3S_NEXTPNR_FLAGS` | | Extra nextpnr-ecp5 arguments, e.g. `--seed 2` |

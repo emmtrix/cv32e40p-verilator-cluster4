@@ -6,22 +6,27 @@
 // Sits between a core's OBI instruction port and the shared instruction
 // fetch arbiter. Read-only, set-associative, true-LRU replacement.
 //
+// The tag and data arrays are read synchronously, so they map to block RAM:
+// a request is granted first, the arrays are read at that clock edge, and
+// the tags are compared in the following (lookup) cycle.
+//
 // Hit:  gnt in the request cycle, rvalid one cycle later (same timing as an
-//       uncontended single-cycle memory), so a core running from the cache
+//       uncontended single-cycle memory). The next request can be granted
+//       in the lookup cycle of a hit, so a core running from the cache
 //       fetches one word per cycle without touching the shared port.
-// Miss: gnt is held low while the whole line is fetched word by word
-//       through mem_req_o (in address order, pipelined). The line is then
-//       installed and the still-pending core request hits on the next cycle.
+// Miss: the lookup cycle grants nothing; the whole line is fetched word by
+//       word through mem_req_o (in address order, pipelined) and written
+//       into the victim way as it arrives. The requested word is returned
+//       right after the last word of the line.
 //
 // flush_i invalidates every line. It is driven by fence.i, so code written
 // through the data port (stores or DMA) becomes visible to this core after a
-// fence.i. A flush during a refill discards the line being fetched, because
-// some of its words may have been read before the flush. While flush_i is
-// high no request hits, so a fetch issued in the same cycle as the flush
-// (the core refetches pc+4 right away) cannot return stale data.
+// fence.i. A request granted in the same cycle as the flush (the core
+// refetches pc+4 right away) is looked up after the invalidation and misses.
+// A flush during a refill discards the line being fetched, because some of
+// its words may have been read before the flush, and fetches it again.
 //
-// Responses are returned in order: at most one hit response is in flight and
-// the core's next request is not granted until its line is present.
+// Responses are returned in order: at most one request is in flight.
 
 module tb_icache #(
     parameter bit          ENABLE     = 1'b1,
@@ -69,68 +74,113 @@ module tb_icache #(
             end
 `endif
 
+            localparam int unsigned DATA_WORDS = SETS * LINE_WORDS;
+            localparam int unsigned DADDR_W    = (DATA_WORDS > 1) ? $clog2(DATA_WORDS) : 1;
+
             typedef enum logic { S_IDLE, S_REFILL } state_e;
 
-            typedef logic [LINE_WORDS-1:0][31:0] line_t;
-
-            line_t            data_q  [SETS][WAYS];
-            logic [TAG_W-1:0] tag_q   [SETS][WAYS];
             logic [SETS-1:0][WAYS-1:0]            valid_q;
             // LRU age per way: 0 = most recently used, WAYS-1 = victim.
             logic [SETS-1:0][WAYS-1:0][WAY_W-1:0] age_q;
 
             state_e            state_q;
-            logic [31:0]       fill_base_q;
-            logic [CNT_W-1:0]  issue_cnt_q;
-            logic [CNT_W-1:0]  recv_cnt_q;
-            line_t             fill_buf_q;
-            line_t             fill_line;
-            logic              fill_discard_q;
 
-            logic              rvalid_q;
-            logic [31:0]       rdata_q;
-            logic [31:0]       hit_word;
-
+            // Request address fields (array read address).
             logic [SET_W-1:0]  req_set;
-            logic [TAG_W-1:0]  req_tag;
             logic [WORD_W-1:0] req_word;
-            logic              hit;
-            logic [WAY_W-1:0]  hit_way;
             logic              core_gnt;
 
+            // Lookup stage: the request granted in the previous cycle.
+            logic              look_valid_q;
+            logic [31:0]       look_addr_q;
+            logic [SET_W-1:0]  look_set;
+            logic [TAG_W-1:0]  look_tag;
+            logic [WORD_W-1:0] look_word;
+            logic [WAYS-1:0][31:0]      way_rdata;
+            logic [WAYS-1:0][TAG_W-1:0] way_tag;
+            logic              look_hit;
+            logic              look_miss;
+            logic [WAY_W-1:0]  hit_way;
+
+            // Refill
+            logic [31:0]       fill_base_q;
+            logic [WORD_W-1:0] fill_word_sel_q;   // word the core asked for
+            logic [WAY_W-1:0]  fill_way_q;
+            logic [CNT_W-1:0]  issue_cnt_q;
+            logic [CNT_W-1:0]  recv_cnt_q;
+            logic              fill_discard_q;
+            logic [31:0]       fill_rdata_q;
+            logic              fill_rvalid_q;
             logic [SET_W-1:0]  fill_set;
             logic [TAG_W-1:0]  fill_tag;
+            logic              fill_we;
             logic              fill_done;
-            logic [WAY_W-1:0]  victim_way;
             logic              install;
+            logic [WAY_W-1:0]  victim_way;
+
             logic              touch_en;
             logic [SET_W-1:0]  touch_set;
             logic [WAY_W-1:0]  touch_way;
+            logic [WAY_W-1:0]  touch_age;
+            logic              valid_clr;
+            logic              valid_set;
 
             longint unsigned   stat_hits_q;
             longint unsigned   stat_misses_q;
             longint unsigned   stat_flushes_q;
             longint unsigned   stat_refill_flushes_q;
 
-            assign req_set  = (INDEX_W > 0) ? SET_W'(core_req_i.addr >> OFFSET_W) : '0;
-            assign req_tag  = TAG_W'(core_req_i.addr >> (OFFSET_W + INDEX_W));
-            assign req_word = (LINE_WORDS > 1) ? WORD_W'(core_req_i.addr >> 2) : '0;
+            assign req_set   = (INDEX_W > 0) ? SET_W'(core_req_i.addr >> OFFSET_W) : '0;
+            assign req_word  = (LINE_WORDS > 1) ? WORD_W'(core_req_i.addr >> 2) : '0;
 
-            assign fill_set = (INDEX_W > 0) ? SET_W'(fill_base_q >> OFFSET_W) : '0;
-            assign fill_tag = TAG_W'(fill_base_q >> (OFFSET_W + INDEX_W));
+            assign look_set  = (INDEX_W > 0) ? SET_W'(look_addr_q >> OFFSET_W) : '0;
+            assign look_tag  = TAG_W'(look_addr_q >> (OFFSET_W + INDEX_W));
+            assign look_word = (LINE_WORDS > 1) ? WORD_W'(look_addr_q >> 2) : '0;
+
+            assign fill_set  = (INDEX_W > 0) ? SET_W'(fill_base_q >> OFFSET_W) : '0;
+            assign fill_tag  = TAG_W'(fill_base_q >> (OFFSET_W + INDEX_W));
+
+            // Tag and data arrays, one pair per way. They are neither reset
+            // nor accessed from another process, so synthesis keeps them as
+            // memories. They are only written during a refill, when nothing
+            // is looked up, so read-during-write behaviour does not matter.
+            for (genvar w = 0; w < WAYS; w++) begin : gen_way
+                (* no_rw_check *)
+                logic [31:0]      data_mem [DATA_WORDS];
+                (* no_rw_check *)
+                logic [TAG_W-1:0] tag_mem  [SETS];
+                logic [31:0]      data_rd_q;
+                logic [TAG_W-1:0] tag_rd_q;
+
+                always_ff @(posedge clk_i) begin
+                    if (fill_we && fill_way_q == WAY_W'(w))
+                        data_mem[DADDR_W'(int'(fill_set) * LINE_WORDS + int'(recv_cnt_q[WORD_W-1:0]))] <= mem_rsp_i.rdata;
+                    data_rd_q <= data_mem[DADDR_W'(int'(req_set) * LINE_WORDS + int'(req_word))];
+                end
+
+                always_ff @(posedge clk_i) begin
+                    if (install && fill_way_q == WAY_W'(w))
+                        tag_mem[fill_set] <= fill_tag;
+                    tag_rd_q <= tag_mem[req_set];
+                end
+
+                assign way_rdata[w] = data_rd_q;
+                assign way_tag[w]   = tag_rd_q;
+            end
 
             always_comb begin
-                hit     = 1'b0;
-                hit_way = '0;
+                look_hit = 1'b0;
+                hit_way  = '0;
                 for (int w = 0; w < WAYS; w++) begin
-                    if (!hit && valid_q[req_set][w] && tag_q[req_set][w] == req_tag) begin
-                        hit     = 1'b1;
-                        hit_way = WAY_W'(w);
+                    if (!look_hit && valid_q[look_set][w] && way_tag[w] == look_tag) begin
+                        look_hit = 1'b1;
+                        hit_way  = WAY_W'(w);
                     end
                 end
-                if (flush_i)
-                    hit = 1'b0;
+                look_hit = look_valid_q && look_hit;
             end
+
+            assign look_miss = look_valid_q && !look_hit;
 
             // Victim: first invalid way, otherwise the least recently used one.
             always_comb begin
@@ -138,32 +188,24 @@ module tb_icache #(
                 found      = 1'b0;
                 victim_way = '0;
                 for (int w = 0; w < WAYS; w++) begin
-                    if (!found && !valid_q[fill_set][w]) begin
+                    if (!found && !valid_q[look_set][w]) begin
                         found      = 1'b1;
                         victim_way = WAY_W'(w);
                     end
                 end
                 for (int w = 0; w < WAYS; w++) begin
-                    if (!found && age_q[fill_set][w] == WAY_W'(WAYS - 1)) begin
+                    if (!found && age_q[look_set][w] == WAY_W'(WAYS - 1)) begin
                         found      = 1'b1;
                         victim_way = WAY_W'(w);
                     end
                 end
             end
 
-            assign core_gnt  = core_req_i.req && (state_q == S_IDLE) && hit;
-            assign fill_done = (state_q == S_REFILL) && mem_rsp_i.rvalid &&
-                               (recv_cnt_q == CNT_W'(LINE_WORDS - 1));
-
-            // The last word comes straight from the memory response.
-            always_comb begin
-                fill_line = fill_buf_q;
-                fill_line[LINE_WORDS-1] = mem_rsp_i.rdata;
-            end
+            assign core_gnt = core_req_i.req && (state_q == S_IDLE) && !look_miss;
 
             assign core_rsp_o.gnt    = core_gnt;
-            assign core_rsp_o.rvalid = rvalid_q;
-            assign core_rsp_o.rdata  = rdata_q;
+            assign core_rsp_o.rvalid = look_hit || fill_rvalid_q;
+            assign core_rsp_o.rdata  = fill_rvalid_q ? fill_rdata_q : way_rdata[hit_way];
 
             assign mem_req_o.req   = (state_q == S_REFILL) && (issue_cnt_q < CNT_W'(LINE_WORDS));
             assign mem_req_o.addr  = fill_base_q + {issue_cnt_q, 2'b00};
@@ -171,13 +213,56 @@ module tb_icache #(
             assign mem_req_o.be    = 4'b1111;
             assign mem_req_o.wdata = '0;
 
+            assign fill_we   = (state_q == S_REFILL) && mem_rsp_i.rvalid;
+            assign fill_done = fill_we && (recv_cnt_q == CNT_W'(LINE_WORDS - 1));
+            assign install   = fill_done && !fill_discard_q && !flush_i;
+
+            // Valid bits: the victim's bit is cleared while the refill
+            // overwrites its data (nothing is looked up meanwhile), an install
+            // sets it, and a flush clears all of them, winning over a
+            // same-cycle install. All per-line updates go to fill_set, so the
+            // set is decoded once (fill_dec) for them and once (look_dec) for
+            // the LRU update on a hit.
+            assign valid_clr = (state_q == S_REFILL) && !install;
+            assign valid_set = install;
+
+            logic [SETS-1:0] look_dec;
+            logic [SETS-1:0] fill_dec;
+            logic [SETS-1:0] touch_dec;
+
+            always_comb begin
+                for (int s = 0; s < SETS; s++) begin
+                    look_dec[s] = (SET_W'(s) == look_set);
+                    fill_dec[s] = (SET_W'(s) == fill_set);
+                end
+            end
+
+            assign touch_dec = look_hit ? look_dec : fill_dec;
+
+            always_ff @(posedge clk_i or negedge rst_ni) begin
+                if (!rst_ni) begin
+                    valid_q <= '0;
+                end else if (flush_i) begin
+                    valid_q <= '0;
+                end else begin
+                    for (int s = 0; s < SETS; s++) begin
+                        for (int w = 0; w < WAYS; w++) begin
+                            if (fill_dec[s] && WAY_W'(w) == fill_way_q) begin
+                                if (valid_clr) valid_q[s][w] <= 1'b0;
+                                if (valid_set) valid_q[s][w] <= 1'b1;
+                            end
+                        end
+                    end
+                end
+            end
+
             // LRU update: a hit or an installed line becomes most recently used.
             // Hits happen only in S_IDLE and installs only in S_REFILL, so at
             // most one of them touches the LRU state per cycle.
-            assign install    = fill_done && !fill_discard_q && !flush_i;
-            assign touch_en   = core_gnt || install;
-            assign touch_set  = core_gnt ? req_set : fill_set;
-            assign touch_way  = core_gnt ? hit_way : victim_way;
+            assign touch_en  = look_hit || install;
+            assign touch_set = look_hit ? look_set : fill_set;
+            assign touch_way = look_hit ? hit_way : fill_way_q;
+            assign touch_age = age_q[touch_set][touch_way];
 
             always_ff @(posedge clk_i or negedge rst_ni) begin
                 if (!rst_ni) begin
@@ -185,53 +270,65 @@ module tb_icache #(
                         for (int w = 0; w < WAYS; w++)
                             age_q[s][w] <= WAY_W'(w);
                 end else if (touch_en) begin
-                    for (int w = 0; w < WAYS; w++) begin
-                        if (WAY_W'(w) == touch_way)
-                            age_q[touch_set][w] <= '0;
-                        else if (age_q[touch_set][w] < age_q[touch_set][touch_way])
-                            age_q[touch_set][w] <= age_q[touch_set][w] + 1'b1;
+                    // Constant indices only: a variable-index write to the
+                    // packed array would synthesize to wide shifters.
+                    for (int s = 0; s < SETS; s++) begin
+                        if (touch_dec[s]) begin
+                            for (int w = 0; w < WAYS; w++) begin
+                                if (WAY_W'(w) == touch_way)
+                                    age_q[s][w] <= '0;
+                                else if (age_q[s][w] < touch_age)
+                                    age_q[s][w] <= age_q[s][w] + 1'b1;
+                            end
+                        end
                     end
                 end
             end
 
             always_ff @(posedge clk_i or negedge rst_ni) begin
                 if (!rst_ni) begin
-                    state_q        <= S_IDLE;
-                    fill_base_q    <= '0;
-                    issue_cnt_q    <= '0;
-                    recv_cnt_q     <= '0;
-                    fill_discard_q <= 1'b0;
-                    rvalid_q       <= 1'b0;
-                    rdata_q        <= '0;
-                    stat_hits_q    <= '0;
-                    stat_misses_q  <= '0;
-                    stat_flushes_q <= '0;
+                    state_q         <= S_IDLE;
+                    look_valid_q    <= 1'b0;
+                    look_addr_q     <= '0;
+                    fill_base_q     <= '0;
+                    fill_word_sel_q <= '0;
+                    fill_way_q      <= '0;
+                    issue_cnt_q     <= '0;
+                    recv_cnt_q      <= '0;
+                    fill_discard_q  <= 1'b0;
+                    fill_rdata_q    <= '0;
+                    fill_rvalid_q   <= 1'b0;
+                    stat_hits_q     <= '0;
+                    stat_misses_q   <= '0;
+                    stat_flushes_q  <= '0;
                     stat_refill_flushes_q <= '0;
-                    valid_q        <= '0;
                 end else begin
-                    rvalid_q <= core_gnt;
-
-                    if (core_gnt) begin
-                        rdata_q     <= hit_word;
+                    look_valid_q  <= core_gnt;
+                    fill_rvalid_q <= 1'b0;
+                    if (core_gnt)
+                        look_addr_q <= core_req_i.addr;
+                    if (look_hit)
                         stat_hits_q <= stat_hits_q + 1;
-                    end
 
                     unique case (state_q)
                         S_IDLE: begin
-                            if (core_req_i.req && !hit) begin
-                                state_q        <= S_REFILL;
-                                fill_base_q    <= {core_req_i.addr[31:OFFSET_W], OFFSET_W'(0)};
-                                issue_cnt_q    <= '0;
-                                recv_cnt_q     <= '0;
-                                fill_discard_q <= 1'b0;
-                                stat_misses_q  <= stat_misses_q + 1;
+                            if (look_miss) begin
+                                state_q         <= S_REFILL;
+                                fill_base_q     <= {look_addr_q[31:OFFSET_W], OFFSET_W'(0)};
+                                fill_word_sel_q <= look_word;
+                                fill_way_q      <= victim_way;
+                                issue_cnt_q     <= '0;
+                                recv_cnt_q      <= '0;
+                                fill_discard_q  <= 1'b0;
+                                stat_misses_q   <= stat_misses_q + 1;
                             end
                         end
                         S_REFILL: begin
                             if (mem_req_o.req && mem_rsp_i.gnt)
                                 issue_cnt_q <= issue_cnt_q + 1'b1;
-                            if (mem_rsp_i.rvalid) begin
-                                fill_buf_q[recv_cnt_q[WORD_W-1:0]] <= mem_rsp_i.rdata;
+                            if (fill_we) begin
+                                if (recv_cnt_q[WORD_W-1:0] == fill_word_sel_q)
+                                    fill_rdata_q <= mem_rsp_i.rdata;
                                 recv_cnt_q <= recv_cnt_q + 1'b1;
                             end
                             if (flush_i) begin
@@ -239,33 +336,24 @@ module tb_icache #(
                                 stat_refill_flushes_q <= stat_refill_flushes_q + 1;
                             end
                             if (fill_done) begin
-                                state_q <= S_IDLE;
-                                if (install)
-                                    valid_q[fill_set][victim_way] <= 1'b1;
+                                if (install) begin
+                                    state_q       <= S_IDLE;
+                                    fill_rvalid_q <= 1'b1;
+                                end else begin
+                                    // Discarded: fetch the line again.
+                                    issue_cnt_q    <= '0;
+                                    recv_cnt_q     <= '0;
+                                    fill_discard_q <= 1'b0;
+                                end
                             end
                         end
                         default: state_q <= S_IDLE;
                     endcase
 
-                    // Invalidate last so it wins over a same-cycle install.
-                    if (flush_i) begin
+                    if (flush_i)
                         stat_flushes_q <= stat_flushes_q + 1;
-                        valid_q <= '0;
-                    end
                 end
             end
-
-            // The data and tag arrays are neither reset nor touched by the
-            // process above, so synthesis can keep them as memories instead
-            // of flip-flops. install implies fill_done, i.e. S_REFILL.
-            always_ff @(posedge clk_i) begin
-                if (install) begin
-                    data_q[fill_set][victim_way] <= fill_line;
-                    tag_q[fill_set][victim_way]  <= fill_tag;
-                end
-            end
-
-            assign hit_word = data_q[req_set][hit_way][req_word];
 
 `ifndef SYNTHESIS
             final begin

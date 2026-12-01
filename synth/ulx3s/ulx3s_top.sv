@@ -18,7 +18,7 @@
 module ulx3s_top #(
     parameter int unsigned RAM_ADDR_WIDTH    = 17,
     parameter int unsigned SPM_ADDR_WIDTH    = 14,
-    parameter bit          ICACHE_ENABLE     = 1'b0,
+    parameter bit          ICACHE_ENABLE     = 1'b1,
     parameter int unsigned ICACHE_SIZE_BYTES = 4096,
     parameter int unsigned ICACHE_LINE_BYTES = 16,
     parameter int unsigned ICACHE_WAYS       = 2,
