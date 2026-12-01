@@ -56,9 +56,6 @@ SV_TB_SRCS := \
 	tb/tb_event_unit.sv \
 	tb/tb_shared_latency_pipe.sv \
 	tb/tb_icache.sv \
-	tb/tb_riscv/include/perturbation_defines.sv \
-	tb/tb_riscv/riscv_rvalid_stall.sv \
-	tb/tb_riscv/riscv_gnt_stall.sv \
 	tb/mm_ram.sv \
 	tb/dp_ram.sv \
 	tb/scratchpad_ram.sv

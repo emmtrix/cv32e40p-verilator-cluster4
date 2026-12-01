@@ -22,8 +22,6 @@ module tb_cv32e40p_cluster_wrapper #(
     input  logic clk_i,
     input  logic rst_ni,
     input  logic fetch_enable_i,
-    output logic tests_passed_o,
-    output logic tests_failed_o,
     output logic [31:0] exit_value_o,
     output logic exit_valid_o
 );
@@ -51,15 +49,6 @@ module tb_cv32e40p_cluster_wrapper #(
     tb_mem_types_pkg::tb_mem_rsp_t remote_in_rsp [NUM_CORES];
 
     logic [31:0]                   irq_shared;
-    logic [4:0]                    irq_id_shared;
-    logic                          irq_ack_shared;
-    logic                          debug_req_shared;
-    logic [31:0]                   instr_pc_shared;
-
-    logic [NUM_CORES-1:0][31:0]                 core_irq;
-    logic [NUM_CORES-1:0]                       core_irq_ack;
-    logic [NUM_CORES-1:0][4:0]                  core_irq_id;
-    logic [NUM_CORES-1:0]                       core_debug_req;
 
     logic [CORE_IDX_W-1:0] instr_req_idx;
     logic                  instr_req_valid;
@@ -109,10 +98,10 @@ module tb_cv32e40p_cluster_wrapper #(
                 .clk_i              (clk_i),
                 .rst_ni             (rst_ni),
                 .fetch_enable_i     (fetch_enable_i),
-                .irq_i              (core_irq[g_core]),
-                .debug_req_i        (core_debug_req[g_core]),
-                .irq_ack_o          (core_irq_ack[g_core]),
-                .irq_id_o           (core_irq_id[g_core]),
+                .irq_i              (irq_shared),
+                .debug_req_i        (1'b0),
+                .irq_ack_o          (),
+                .irq_id_o           (),
                 .instr_req_o        (core_instr_req[g_core]),
                 .instr_rsp_i        (core_instr_rsp[g_core]),
                 .shared_req_o       (core_shared_req[g_core]),
@@ -120,9 +109,6 @@ module tb_cv32e40p_cluster_wrapper #(
                 .remote_in_req_i    (remote_in_req[g_core]),
                 .remote_in_rsp_o    (remote_in_rsp[g_core])
             );
-
-            assign core_irq[g_core] = irq_shared;
-            assign core_debug_req[g_core] = debug_req_shared;
         end
     endgenerate
 
@@ -153,12 +139,6 @@ module tb_cv32e40p_cluster_wrapper #(
         .req_idx_o  (data_req_idx),
         .req_valid_o(data_req_valid)
     );
-
-    // Address on the shared fetch port. With instruction caches enabled these
-    // are line refill addresses, not core fetch PCs, and cache hits never
-    // appear here. Its only consumer (mm_ram's PC-triggered random interrupt
-    // generator) is compiled out under Verilator.
-    assign instr_pc_shared = instr_req_valid ? core_instr_req[instr_req_idx].addr : '0;
 
     assign data_req_is_spm =
         (data_shared_req.addr >= SPM_BASE_ADDR) &&
@@ -243,17 +223,6 @@ module tb_cv32e40p_cluster_wrapper #(
         data_shared_rsp.rdata = data_pipe_rdata;
     end
 
-    always_comb begin
-        irq_ack_shared = 1'b0;
-        irq_id_shared  = '0;
-        for (int i = 0; i < NUM_CORES; i++) begin
-            if (!irq_ack_shared && core_irq_ack[i]) begin
-                irq_ack_shared = 1'b1;
-                irq_id_shared  = core_irq_id[i];
-            end
-        end
-    end
-
     mm_ram #(
         .RAM_ADDR_WIDTH    (RAM_ADDR_WIDTH),
         .INSTR_RDATA_WIDTH (INSTR_RDATA_WIDTH),
@@ -261,7 +230,6 @@ module tb_cv32e40p_cluster_wrapper #(
     ) ram_i (
         .clk_i          (clk_i),
         .rst_ni         (rst_ni),
-        .dm_halt_addr_i (DM_HALTADDRESS),
 
         .instr_req_i    (instr_shared_req.req),
         .instr_addr_i   (instr_shared_req.addr),
@@ -278,16 +246,10 @@ module tb_cv32e40p_cluster_wrapper #(
         .data_rvalid_o  (mm_data_rsp.rvalid),
         .data_gnt_o     (mm_data_rsp.gnt),
 
-        .irq_id_i       (irq_id_shared),
-        .irq_ack_i      (irq_ack_shared),
         .irq_o          (irq_shared),
 
-        .pc_core_id_i   (instr_pc_shared),
         .data_core_id_i (data_req_valid ? {{(32-CORE_IDX_W){1'b0}}, data_req_idx} : '0),
 
-        .debug_req_o    (debug_req_shared),
-        .tests_passed_o (tests_passed_o),
-        .tests_failed_o (tests_failed_o),
         .exit_valid_o   (exit_valid_o),
         .exit_value_o   (exit_value_o)
     );
