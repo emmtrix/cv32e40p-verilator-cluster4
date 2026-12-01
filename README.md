@@ -130,10 +130,10 @@ Outputs in `build/synth/`:
 `make synth-ulx3s` synthesizes the cluster for the
 [ULX3S](https://radiona.org/ulx3s/) board (Lattice ECP5) with Yosys'
 `synth_ecp5`. `make pnr-ulx3s` then places and routes it with nextpnr-ecp5 (using `router2`), and
-`make bit-ulx3s` packs a bitstream with ecppack. Requirements:
+`make bit-ulx3s` inserts the firmware and packs a bitstream with ecppack. Requirements:
 
 - Yosys and sv2v as for `make synth`
-- `nextpnr-ecp5` for `pnr-ulx3s`, `ecppack` (Project Trellis) for `bit-ulx3s`
+- `nextpnr-ecp5` for `pnr-ulx3s`; `ecpbram` and `ecppack` (Project Trellis) and Python 3 for `bit-ulx3s`
 
 The top level is `synth/ulx3s/ulx3s_top.sv`, with the pin constraints in
 `synth/ulx3s/ulx3s.lpf`. It runs the cluster from the 25 MHz oscillator; the
@@ -142,8 +142,11 @@ PWR button (`btn[0]`) resets it, and the LEDs show exit seen (0), exit code 0
 
 The firmware `sw/$(ULX3S_APP).c` (default `hello-world`) is built and
 preloaded into the shared RAM's block RAM, so the cores start running it after
-configuration and after each reset. Changing the firmware means rebuilding the
-bitstream.
+configuration and after each reset. Synthesis fills the RAM with a random
+placeholder (`ram_placeholder.hex`), and `make bit-ulx3s` replaces it in the
+routed design with the firmware using `ecpbram`. Changing the firmware, e.g.
+`make bit-ulx3s ULX3S_APP=reduction-demo`, therefore only reruns this step,
+which takes seconds, not synthesis and place & route.
 
 Characters written to the print register go out on the FTDI USB serial port
 (`ftdi_rxd`, 115200 8N1 by default): the character output device
@@ -193,6 +196,7 @@ Outputs in `build/ulx3s/`:
 
 - `ulx3s_top.json` : synthesized netlist; `ulx3s_top.stat.txt` : cell counts; `yosys.log`
 - `ulx3s_top.config` : placed and routed design; `nextpnr.log`, `nextpnr.report.json` : utilization and timing
+- `ram_image.hex` : firmware image for the shared RAM; `ulx3s_top.fw.config` : routed design with the firmware
 - `ulx3s_top.bit` : bitstream (`make bit-ulx3s`), e.g. for `openFPGALoader -b ulx3s`
 
 ## Optional waveform dump

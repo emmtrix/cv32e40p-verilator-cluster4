@@ -178,6 +178,8 @@ $(SYNTH_NETLIST): $(SYNTH_SV2V_OUT) $(SYNTH_SCRIPT) $(VERI_PARAMS_STAMP)
 # (ICACHE, ICACHE_SIZE, ...) are the same as for simulation.
 NEXTPNR_ECP5 ?= nextpnr-ecp5
 ECPPACK ?= ecppack
+ECPBRAM ?= ecpbram
+PYTHON ?= python3
 ULX3S_DEVICE ?= 85k
 ULX3S_PACKAGE ?= CABGA381
 ULX3S_FREQ ?= 25
@@ -185,6 +187,8 @@ ULX3S_RAM_ADDR_WIDTH ?= 17
 ULX3S_SPM_ADDR_WIDTH ?= 14
 ULX3S_BAUD ?= 115200
 # Firmware preloaded into the shared RAM (sw/$(ULX3S_APP).c); empty for none.
+# It is inserted into the routed design by ecpbram, so changing it only
+# reruns bit-ulx3s, not synthesis and place & route.
 ULX3S_APP ?= hello-world
 ULX3S_NEXTPNR_FLAGS ?=
 ULX3S_TOP := ulx3s_top
@@ -202,6 +206,13 @@ ULX3S_CONFIG := $(ULX3S_BUILD_DIR)/$(ULX3S_TOP).config
 ULX3S_PNR_LOG := $(ULX3S_BUILD_DIR)/nextpnr.log
 ULX3S_PNR_REPORT := $(ULX3S_BUILD_DIR)/nextpnr.report.json
 ULX3S_BIT := $(ULX3S_BUILD_DIR)/$(ULX3S_TOP).bit
+ULX3S_RAM_WORDS := $(shell echo $$(( (1 << $(ULX3S_RAM_ADDR_WIDTH)) / 4 )))
+# Random content synthesized into the shared RAM; ecpbram finds it in the
+# routed design and replaces it with the firmware image.
+ULX3S_RAM_PLACEHOLDER := $(ULX3S_BUILD_DIR)/ram_placeholder.hex
+ULX3S_RAM_IMAGE := $(ULX3S_BUILD_DIR)/ram_image.hex
+ULX3S_FW_CONFIG := $(ULX3S_BUILD_DIR)/$(ULX3S_TOP).fw.config
+ULX3S_APP_STAMP := $(ULX3S_BUILD_DIR)/app.stamp
 ULX3S_PARAMS := RAM_ADDR_WIDTH=$(ULX3S_RAM_ADDR_WIDTH) SPM_ADDR_WIDTH=$(ULX3S_SPM_ADDR_WIDTH) \
 	ICACHE_ENABLE=$(ICACHE) ICACHE_SIZE_BYTES=$(ICACHE_SIZE) \
 	ICACHE_LINE_BYTES=$(ICACHE_LINE) ICACHE_WAYS=$(ICACHE_WAYS) UART_BAUD=$(ULX3S_BAUD)
@@ -216,7 +227,10 @@ pnr-ulx3s: $(ULX3S_CONFIG)
 bit-ulx3s: $(ULX3S_BIT)
 
 $(ULX3S_PARAMS_STAMP): FORCE | $(ULX3S_BUILD_DIR)
-	@echo '$(ULX3S_PARAMS) $(ULX3S_FW_HEX)' | cmp -s - $@ || echo '$(ULX3S_PARAMS) $(ULX3S_FW_HEX)' > $@
+	@echo '$(ULX3S_PARAMS)' | cmp -s - $@ || echo '$(ULX3S_PARAMS)' > $@
+
+$(ULX3S_APP_STAMP): FORCE | $(ULX3S_BUILD_DIR)
+	@echo '$(ULX3S_APP)' | cmp -s - $@ || echo '$(ULX3S_APP)' > $@
 
 # The firmware for the FPGA image may be a different app than APP, so it is
 # built by a sub-make; the hex only changes when the firmware does.
@@ -237,12 +251,15 @@ $(ULX3S_SV2V_OUT): $(ULX3S_RTL_SRCS) $(SV_TB_SRCS) $(ULX3S_SRCS) $(MANIFEST) | $
 
 ULX3S_YOSYS_CMDS := \
 	read_verilog -DSYNTHESIS $(ULX3S_SV2V_OUT); \
-	$(if $(ULX3S_FW_HEX),chparam -set RAM_INIT_FILE "$(ULX3S_FW_HEX)" $(ULX3S_TOP);) \
+	chparam -set RAM_INIT_FILE "$(ULX3S_RAM_PLACEHOLDER)" $(ULX3S_TOP); \
 	hierarchy -check -top $(ULX3S_TOP) $(subst =, ,$(addprefix -chparam=,$(ULX3S_PARAMS))); \
 	synth_ecp5 -abc9 -top $(ULX3S_TOP) -json $(ULX3S_JSON); \
 	tee -o $(ULX3S_STAT) stat -top $(ULX3S_TOP)
 
-$(ULX3S_JSON): $(ULX3S_SV2V_OUT) $(ULX3S_PARAMS_STAMP) $(ULX3S_FW_HEX)
+$(ULX3S_RAM_PLACEHOLDER): $(ULX3S_PARAMS_STAMP)
+	$(ECPBRAM) -g $@ -w 32 -d $(ULX3S_RAM_WORDS) -s 1
+
+$(ULX3S_JSON): $(ULX3S_SV2V_OUT) $(ULX3S_PARAMS_STAMP) $(ULX3S_RAM_PLACEHOLDER)
 	$(YOSYS) -q -l $(ULX3S_SYNTH_LOG) -p '$(ULX3S_YOSYS_CMDS)'
 
 $(ULX3S_CONFIG): $(ULX3S_JSON) $(ULX3S_LPF) $(ULX3S_PNR_STAMP)
@@ -252,7 +269,14 @@ $(ULX3S_CONFIG): $(ULX3S_JSON) $(ULX3S_LPF) $(ULX3S_PNR_STAMP)
 		--textcfg $@ --report $(ULX3S_PNR_REPORT) --log $(ULX3S_PNR_LOG) \
 		$(ULX3S_NEXTPNR_FLAGS)
 
-$(ULX3S_BIT): $(ULX3S_CONFIG)
+$(ULX3S_RAM_IMAGE): $(ULX3S_FW_HEX) $(ULX3S_APP_STAMP) $(ULX3S_PARAMS_STAMP) $(ULX3S_DIR)/ram_image.py
+	$(PYTHON) $(ULX3S_DIR)/ram_image.py --words $(ULX3S_RAM_WORDS) \
+		$(if $(ULX3S_FW_HEX),--firmware $(ULX3S_FW_HEX)) $@
+
+$(ULX3S_FW_CONFIG): $(ULX3S_CONFIG) $(ULX3S_RAM_PLACEHOLDER) $(ULX3S_RAM_IMAGE)
+	$(ECPBRAM) -i $(ULX3S_CONFIG) -o $@ -f $(ULX3S_RAM_PLACEHOLDER) -t $(ULX3S_RAM_IMAGE)
+
+$(ULX3S_BIT): $(ULX3S_FW_CONFIG)
 	$(ECPPACK) --compress $< $@
 
 $(ULX3S_BUILD_DIR):
