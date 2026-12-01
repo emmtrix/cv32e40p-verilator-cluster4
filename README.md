@@ -19,15 +19,11 @@ Address decoding lives in `tb/mm_ram.sv`, `tb/tb_cv32e40p_cluster_core.sv` and `
 |---|---|---|
 | `0x0000_0000` - `0x03FF_FFFF` | 64 MiB | Shared RAM: vectors at `0x0`, boot at `0x80`, code/data, heap (linker uses the first 4 MiB) |
 | `0x1000_0000` | 4 B | Print (stdout) |
-| `0x1500_0000` - `0x1500_0008` | 3 regs | Timer control / timer value / debug |
-| `0x1500_1000` - `0x1500_1004` | 2 regs | Random number / cycle ticks |
 | `0x1500_2000` - `0x1500_2084` | | Event unit (barriers) |
 | `0x1500_3000` - `0x1500_3018` | | Per-core DMA (each core sees its own engine) |
-| `0x1600_0000` - `0x1600_FFFF` | 64 KiB | Random-stall configuration |
 | `0x1800_0000` + n * `0x8_0000` | 256 KiB | Scratchpad of core n (n = 0..3) |
 | `0x1804_0000` + n * `0x8_0000` | 256 KiB | Unmapped guard gap after scratchpad n |
-| `0x1A11_0800` - `0x1A11_47FF` | 16 KiB | Debug module region |
-| `0x2000_0000` - `0x2000_0010` | 5 regs | Test status / exit / signature |
+| `0x2000_0004` | 4 B | Exit (write the exit code) |
 
 Any data access outside these regions, including the guard gaps, stops the simulation with `[TB] UNMAPPED READ/WRITE ACCESS addr=...`.
 CV32E40P has no bus-error input, so this testbench check stands in for an access fault.
@@ -112,7 +108,7 @@ involved. Requirements:
 - [sv2v](https://github.com/zachjs/sv2v) in `PATH` (or `make synth SV2V=/path/to/sv2v`); the SystemVerilog sources are converted to Verilog first because Yosys' own frontend cannot parse them
 
 The flow defines `SYNTHESIS`, which compiles out the simulation-only parts of
-the testbench (firmware loading, plusargs, prints, DPI, randomized stalls). The
+the testbench (firmware loading, plusargs, prints, the unmapped-access check). The
 icache parameters work as for `make verilate`, e.g. `make synth ICACHE=0`.
 
 Inferred memories (shared RAM, scratchpads, icache data and tag arrays) are
