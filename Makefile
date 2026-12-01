@@ -53,6 +53,7 @@ SV_TB_SRCS := \
 	tb/tb_cv32e40p_cluster_wrapper.sv \
 	tb/tb_cv32e40p_cluster_core.sv \
 	tb/rr_arbiter.sv \
+	tb/tb_req_slice.sv \
 	tb/tb_event_unit.sv \
 	tb/tb_shared_latency_pipe.sv \
 	tb/tb_icache.sv \
@@ -79,7 +80,7 @@ MAXCYCLES ?= 20000000
 VERI_CFLAGS ?= -O2
 VERI_TRACE ?=
 
-.PHONY: all run firmware verilate synth clean FORCE
+.PHONY: all run firmware verilate synth synth-ulx3s pnr-ulx3s bit-ulx3s clean FORCE
 
 all: run
 
@@ -88,8 +89,9 @@ run: verilate firmware
 
 firmware: $(FW_HEX)
 
-$(FW_HEX): $(FW_ELF)
-	$(OBJCOPY) -O verilog $< $@
+# Depends on the Makefile so that a change of the image format regenerates it.
+$(FW_HEX): $(FW_ELF) Makefile
+	$(OBJCOPY) -O verilog --verilog-data-width=4 $< $@
 	$(READELF) -a $< > $(FW_BUILD_DIR)/$(APP).readelf
 	$(OBJDUMP) -d -M no-aliases -M numeric -S $< > $(FW_BUILD_DIR)/$(APP).objdump
 
@@ -168,6 +170,79 @@ SYNTH_YOSYS_CMDS := \
 
 $(SYNTH_NETLIST): $(SYNTH_SV2V_OUT) $(SYNTH_SCRIPT) $(VERI_PARAMS_STAMP)
 	$(YOSYS) -q -l $(SYNTH_LOG) -p '$(SYNTH_YOSYS_CMDS)'
+
+# Synthesis and place & route for the ULX3S board (Lattice ECP5) with Yosys and
+# nextpnr-ecp5. The memories are shrunk to fit into block RAM, and the
+# simulation clock gate is replaced by a pass-through. The icaches are off by
+# default because Yosys currently maps their arrays to flip-flops.
+NEXTPNR_ECP5 ?= nextpnr-ecp5
+ECPPACK ?= ecppack
+ULX3S_DEVICE ?= 85k
+ULX3S_PACKAGE ?= CABGA381
+ULX3S_FREQ ?= 25
+ULX3S_RAM_ADDR_WIDTH ?= 17
+ULX3S_SPM_ADDR_WIDTH ?= 14
+ULX3S_ICACHE ?= 0
+ULX3S_NEXTPNR_FLAGS ?=
+ULX3S_TOP := ulx3s_top
+ULX3S_DIR := synth/ulx3s
+ULX3S_BUILD_DIR := $(BUILD_DIR)/ulx3s
+ULX3S_LPF := $(ULX3S_DIR)/ulx3s.lpf
+ULX3S_SRCS := $(ULX3S_DIR)/$(ULX3S_TOP).sv $(ULX3S_DIR)/cv32e40p_fpga_clock_gate.sv \
+	$(ULX3S_DIR)/cv32e40p_fpga_register_file.sv
+ULX3S_RTL_SRCS := $(filter-out %/cv32e40p_sim_clock_gate.sv %/cv32e40p_register_file_ff.sv,$(SYNTH_RTL_SRCS))
+ULX3S_SV2V_OUT := $(ULX3S_BUILD_DIR)/$(ULX3S_TOP).sv2v.v
+ULX3S_JSON := $(ULX3S_BUILD_DIR)/$(ULX3S_TOP).json
+ULX3S_STAT := $(ULX3S_BUILD_DIR)/$(ULX3S_TOP).stat.txt
+ULX3S_SYNTH_LOG := $(ULX3S_BUILD_DIR)/yosys.log
+ULX3S_CONFIG := $(ULX3S_BUILD_DIR)/$(ULX3S_TOP).config
+ULX3S_PNR_LOG := $(ULX3S_BUILD_DIR)/nextpnr.log
+ULX3S_PNR_REPORT := $(ULX3S_BUILD_DIR)/nextpnr.report.json
+ULX3S_BIT := $(ULX3S_BUILD_DIR)/$(ULX3S_TOP).bit
+ULX3S_PARAMS := RAM_ADDR_WIDTH=$(ULX3S_RAM_ADDR_WIDTH) SPM_ADDR_WIDTH=$(ULX3S_SPM_ADDR_WIDTH) \
+	ICACHE_ENABLE=$(ULX3S_ICACHE) ICACHE_SIZE_BYTES=$(ICACHE_SIZE) \
+	ICACHE_LINE_BYTES=$(ICACHE_LINE) ICACHE_WAYS=$(ICACHE_WAYS)
+ULX3S_PARAMS_STAMP := $(ULX3S_BUILD_DIR)/params.stamp
+ULX3S_PNR_STAMP := $(ULX3S_BUILD_DIR)/pnr.stamp
+
+synth-ulx3s: $(ULX3S_JSON)
+
+pnr-ulx3s: $(ULX3S_CONFIG)
+
+bit-ulx3s: $(ULX3S_BIT)
+
+$(ULX3S_PARAMS_STAMP): FORCE | $(ULX3S_BUILD_DIR)
+	@echo '$(ULX3S_PARAMS)' | cmp -s - $@ || echo '$(ULX3S_PARAMS)' > $@
+
+$(ULX3S_PNR_STAMP): FORCE | $(ULX3S_BUILD_DIR)
+	@echo '$(ULX3S_DEVICE) $(ULX3S_PACKAGE) $(ULX3S_FREQ) $(ULX3S_NEXTPNR_FLAGS)' | cmp -s - $@ || \
+		echo '$(ULX3S_DEVICE) $(ULX3S_PACKAGE) $(ULX3S_FREQ) $(ULX3S_NEXTPNR_FLAGS)' > $@
+
+$(ULX3S_SV2V_OUT): $(ULX3S_RTL_SRCS) $(SV_TB_SRCS) $(ULX3S_SRCS) $(MANIFEST) | $(ULX3S_BUILD_DIR)
+	$(SV2V) --define=SYNTHESIS $(addprefix --incdir=,$(SYNTH_INCDIRS)) \
+		--top=$(ULX3S_TOP) $(ULX3S_RTL_SRCS) $(SV_TB_SRCS) $(ULX3S_SRCS) > $@
+
+ULX3S_YOSYS_CMDS := \
+	read_verilog -DSYNTHESIS $(ULX3S_SV2V_OUT); \
+	hierarchy -check -top $(ULX3S_TOP) $(subst =, ,$(addprefix -chparam=,$(ULX3S_PARAMS))); \
+	synth_ecp5 -abc9 -top $(ULX3S_TOP) -json $(ULX3S_JSON); \
+	tee -o $(ULX3S_STAT) stat -top $(ULX3S_TOP)
+
+$(ULX3S_JSON): $(ULX3S_SV2V_OUT) $(ULX3S_PARAMS_STAMP)
+	$(YOSYS) -q -l $(ULX3S_SYNTH_LOG) -p '$(ULX3S_YOSYS_CMDS)'
+
+$(ULX3S_CONFIG): $(ULX3S_JSON) $(ULX3S_LPF) $(ULX3S_PNR_STAMP)
+	$(NEXTPNR_ECP5) --$(ULX3S_DEVICE) --package $(ULX3S_PACKAGE) \
+		--freq $(ULX3S_FREQ) --router router2 \
+		--json $(ULX3S_JSON) --lpf $(ULX3S_LPF) \
+		--textcfg $@ --report $(ULX3S_PNR_REPORT) --log $(ULX3S_PNR_LOG) \
+		$(ULX3S_NEXTPNR_FLAGS)
+
+$(ULX3S_BIT): $(ULX3S_CONFIG)
+	$(ECPPACK) --compress $< $@
+
+$(ULX3S_BUILD_DIR):
+	mkdir -p $(ULX3S_BUILD_DIR)
 
 $(FW_BUILD_DIR):
 	mkdir -p $(FW_BUILD_DIR)

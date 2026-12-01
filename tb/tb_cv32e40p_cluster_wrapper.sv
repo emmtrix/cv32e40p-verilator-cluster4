@@ -44,6 +44,9 @@ module tb_cv32e40p_cluster_wrapper #(
 
     tb_mem_types_pkg::tb_mem_req_t mm_data_req;
     tb_mem_types_pkg::tb_mem_rsp_t mm_data_rsp;
+    tb_mem_types_pkg::tb_mem_req_t mm_ram_req;
+    logic [CORE_IDX_W-1:0]         mm_ram_core_idx;
+    logic                          mm_slice_gnt;
 
     tb_mem_types_pkg::tb_mem_req_t remote_in_req [NUM_CORES];
     tb_mem_types_pkg::tb_mem_rsp_t remote_in_rsp [NUM_CORES];
@@ -178,7 +181,7 @@ module tb_cv32e40p_cluster_wrapper #(
                 data_split_gnt = remote_in_rsp[data_req_spm_target].gnt;
             end else begin
                 mm_data_req = data_shared_req;
-                data_split_gnt = mm_data_rsp.gnt;
+                data_split_gnt = mm_slice_gnt;
             end
         end
 
@@ -223,6 +226,23 @@ module tb_cv32e40p_cluster_wrapper #(
         data_shared_rsp.rdata = data_pipe_rdata;
     end
 
+    // Register slice in front of mm_ram's data port: separates the cluster
+    // arbiter and address decoding from mm_ram's own decoding and the RAM.
+    // The requesting core's index travels with the request; the event unit
+    // in mm_ram uses it.
+    tb_req_slice #(
+        .SIDE_W(CORE_IDX_W)
+    ) mm_data_slice_i (
+        .clk_i      (clk_i),
+        .rst_ni     (rst_ni),
+        .up_req_i   (mm_data_req),
+        .up_side_i  (data_req_idx),
+        .up_gnt_o   (mm_slice_gnt),
+        .down_req_o (mm_ram_req),
+        .down_side_o(mm_ram_core_idx),
+        .down_gnt_i (mm_data_rsp.gnt)
+    );
+
     mm_ram #(
         .RAM_ADDR_WIDTH    (RAM_ADDR_WIDTH),
         .INSTR_RDATA_WIDTH (INSTR_RDATA_WIDTH),
@@ -237,18 +257,18 @@ module tb_cv32e40p_cluster_wrapper #(
         .instr_rvalid_o (instr_shared_rsp.rvalid),
         .instr_gnt_o    (instr_shared_rsp.gnt),
 
-        .data_req_i     (mm_data_req.req),
-        .data_addr_i    (mm_data_req.addr),
-        .data_we_i      (mm_data_req.we),
-        .data_be_i      (mm_data_req.be),
-        .data_wdata_i   (mm_data_req.wdata),
+        .data_req_i     (mm_ram_req.req),
+        .data_addr_i    (mm_ram_req.addr),
+        .data_we_i      (mm_ram_req.we),
+        .data_be_i      (mm_ram_req.be),
+        .data_wdata_i   (mm_ram_req.wdata),
         .data_rdata_o   (mm_data_rsp.rdata),
         .data_rvalid_o  (mm_data_rsp.rvalid),
         .data_gnt_o     (mm_data_rsp.gnt),
 
         .irq_o          (irq_shared),
 
-        .data_core_id_i (data_req_valid ? {{(32-CORE_IDX_W){1'b0}}, data_req_idx} : '0),
+        .data_core_id_i (mm_ram_req.req ? {{(32-CORE_IDX_W){1'b0}}, mm_ram_core_idx} : '0),
 
         .exit_valid_o   (exit_valid_o),
         .exit_value_o   (exit_value_o)

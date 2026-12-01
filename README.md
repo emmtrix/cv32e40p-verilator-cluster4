@@ -9,6 +9,7 @@ A standalone testbench for a 4-core CV32E40P cluster.
 - Each core has a 256kB scratchpad memory, local path fast
 - Each core has a private 4kB instruction cache (2-way, LRU, 16B lines, `tb/tb_icache.sv`): hits take 1 cycle, misses refill the line through the single shared fetch port, and `fence.i` (not a plain `fence`) invalidates it; configure with `make ICACHE=0|1 ICACHE_SIZE=4096 ICACHE_LINE=16 ICACHE_WAYS=2`
 - Each scratchpad memory is accessible by all cores
+- Register slices (`tb/tb_req_slice.sv`) sit on each core's shared data and fetch ports and in front of the shared memory's data port, so no combinational path runs from a core through the interconnect. Each adds a cycle of latency: one for remote-scratchpad accesses and fetches from the shared memory, two for data accesses to the shared memory
 
 ## Memory Map
 
@@ -83,7 +84,7 @@ This behavior is documented in CV32E40P sleep docs:
 
 ## Useful targets
 
-- `make firmware` : build `build/fw/shared-memory-demo.elf` and `build/fw/shared-memory-demo.hex`
+- `make firmware` : build `build/fw/shared-memory-demo.elf` and `build/fw/shared-memory-demo.hex` (32-bit words, as the RAM is word-organized)
 - `make APP=hello-world firmware` : build an alternate app source from `sw/hello-world.c`
 - `make APP=reduction-demo run` : parallel reduction demo
 - `make APP=tiled-matmul-demo run` : tiled matrix multiplication demo
@@ -92,6 +93,7 @@ This behavior is documented in CV32E40P sleep docs:
 - `make APP=barrier-skew-demo run MAXCYCLES=20000000` : barrier stress test with one slow hart and other fast harts
 - `make verilate` : compile RTL/testbench with Verilator
 - `make synth` : synthesize the cluster to generic gates with Yosys (see below)
+- `make synth-ulx3s` / `make pnr-ulx3s` : synthesize and place & route the cluster for the ULX3S FPGA board (see below)
 - `make run MAXCYCLES=5000000` : run with a custom cycle limit
 - `make APP=scratchpad-demo run STACK_SIZE=8192` : run with an 8 KiB per-core stack
 - `make APP=stack-overflow-test run` : overflow hart 1's stack into the guard gap (expected to stop with `UNMAPPED WRITE ACCESS`)
@@ -122,6 +124,52 @@ Outputs in `build/synth/`:
 - `tb_top_verilator.gates.v` : gate-level netlist
 - `tb_top_verilator.stat.txt` : cell counts per module
 - `yosys.log` : Yosys log
+
+## ULX3S FPGA flow
+
+`make synth-ulx3s` synthesizes the cluster for the
+[ULX3S](https://radiona.org/ulx3s/) board (Lattice ECP5) with Yosys'
+`synth_ecp5`. `make pnr-ulx3s` then places and routes it with nextpnr-ecp5 (using `router2`), and
+`make bit-ulx3s` packs a bitstream with ecppack. Requirements:
+
+- Yosys and sv2v as for `make synth`
+- `nextpnr-ecp5` for `pnr-ulx3s`, `ecppack` (Project Trellis) for `bit-ulx3s`
+
+The top level is `synth/ulx3s/ulx3s_top.sv`, with the pin constraints in
+`synth/ulx3s/ulx3s.lpf`. It runs the cluster from the 25 MHz oscillator; the
+PWR button (`btn[0]`) resets it, and the LEDs show exit seen (0), exit code 0
+(1), exit code not 0 (2) and a heartbeat (7). Differences from
+the simulated cluster:
+
+- The memories are shrunk to fit into block RAM: 128 KiB shared RAM and 16 KiB
+  per scratchpad by default. The address map stays the same; the scratchpad
+  stride is unchanged, so the unmapped part of each window just gets larger.
+- The CV32E40P clock gate is replaced by a pass-through
+  (`synth/ulx3s/cv32e40p_fpga_clock_gate.sv`).
+- The CV32E40P flip-flop register file is replaced by one in distributed RAM
+  (`synth/ulx3s/cv32e40p_fpga_register_file.sv`), which saves about 3.5k LUTs
+  per core. It reads as 0 after reset like the original; FP registers
+  (`FPU=1`, `ZFINX=0`) are not supported.
+- The icaches are off by default (`ULX3S_ICACHE=0`) because Yosys maps their
+  arrays to flip-flops, which would not fit.
+- The RAM starts out empty; there is no firmware loading yet.
+
+Variables:
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `ULX3S_DEVICE` | `85k` | ECP5 size (`12k`, `25k`, `45k`, `85k`) |
+| `ULX3S_FREQ` | `25` | Target clock frequency in MHz for nextpnr |
+| `ULX3S_RAM_ADDR_WIDTH` | `17` | log2 of the shared RAM size in bytes |
+| `ULX3S_SPM_ADDR_WIDTH` | `14` | log2 of each scratchpad's size in bytes |
+| `ULX3S_ICACHE` | `0` | Enable the icaches (`ICACHE_SIZE`, `ICACHE_LINE`, `ICACHE_WAYS` apply) |
+| `ULX3S_NEXTPNR_FLAGS` | | Extra nextpnr-ecp5 arguments, e.g. `--seed 2` |
+
+Outputs in `build/ulx3s/`:
+
+- `ulx3s_top.json` : synthesized netlist; `ulx3s_top.stat.txt` : cell counts; `yosys.log`
+- `ulx3s_top.config` : placed and routed design; `nextpnr.log`, `nextpnr.report.json` : utilization and timing
+- `ulx3s_top.bit` : bitstream (`make bit-ulx3s`), e.g. for `openFPGALoader -b ulx3s`
 
 ## Optional waveform dump
 

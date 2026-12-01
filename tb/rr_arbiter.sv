@@ -47,36 +47,44 @@ module rr_arbiter #(
     // port and no requester sees a grant until a response frees a slot.
     assign rsp_full = (rsp_count_q == (FIFO_PTR_W+1)'(FIFO_DEPTH));
 
+    // All array indices below are loop constants. Indexing the request and
+    // response arrays with a computed index instead makes synthesis build a
+    // multiplier and a wide shifter for every access.
     always_comb begin
         req_idx_o   = rr_q;
         req_valid_o = 1'b0;
 
-        for (int ofs = 0; ofs < NUM_REQ; ofs++) begin
-            int unsigned idx;
-            idx = int'(rr_q) + ofs;
-            if (idx >= NUM_REQ) idx -= NUM_REQ;
-            if (!rsp_full && !req_valid_o && req_i[idx].req && req_mask_i[idx]) begin
-                req_valid_o = 1'b1;
-                req_idx_o   = idx[IDX_W-1:0];
+        // Search starting at rr_q, wrapping around.
+        if (!rsp_full) begin
+            for (int unsigned start = 0; start < NUM_REQ; start++) begin
+                if (rr_q == IDX_W'(start)) begin
+                    for (int unsigned ofs = 0; ofs < NUM_REQ; ofs++) begin
+                        if (!req_valid_o && req_i[(start + ofs) % NUM_REQ].req &&
+                            req_mask_i[(start + ofs) % NUM_REQ]) begin
+                            req_valid_o = 1'b1;
+                            req_idx_o   = IDX_W'((start + ofs) % NUM_REQ);
+                        end
+                    end
+                end
             end
         end
 
         req_o = '0;
-        if (req_valid_o) begin
-            req_o = req_i[req_idx_o];
+        for (int unsigned i = 0; i < NUM_REQ; i++) begin
+            if (req_valid_o && req_idx_o == IDX_W'(i)) begin
+                req_o = req_i[i];
+            end
         end
 
-        for (int i = 0; i < NUM_REQ; i++) begin
+        for (int unsigned i = 0; i < NUM_REQ; i++) begin
             rsp_o[i] = '0;
-        end
-
-        if (req_valid_o && rsp_i.gnt) begin
-            rsp_o[req_idx_o].gnt = 1'b1;
-        end
-
-        if (rsp_pop) begin
-            rsp_o[rsp_pop_idx].rvalid = 1'b1;
-            rsp_o[rsp_pop_idx].rdata  = rsp_i.rdata;
+            if (req_valid_o && rsp_i.gnt && req_idx_o == IDX_W'(i)) begin
+                rsp_o[i].gnt = 1'b1;
+            end
+            if (rsp_pop && rsp_pop_idx == IDX_W'(i)) begin
+                rsp_o[i].rvalid = 1'b1;
+                rsp_o[i].rdata  = rsp_i.rdata;
+            end
         end
     end
 
