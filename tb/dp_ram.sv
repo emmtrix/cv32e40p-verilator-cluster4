@@ -9,12 +9,17 @@
 // CONDITIONS OF ANY KIND, either express or implied. See the License for the
 // specific language governing permissions and limitations under the License.
 
-// Byte-addressed RAM with a read-only port A (instruction fetch) and a
-// read/write port B (data). Both ports are word aligned and read synchronously.
+// Word-organized RAM with a read-only port A (instruction fetch) and a
+// read/write port B (data) with byte enables. Both ports are word aligned and
+// read synchronously. FPGA synthesis maps this form to block RAM; firmware
+// images are loaded as 32-bit words (objcopy --verilog-data-width=4).
 
 module dp_ram #(
     parameter int unsigned ADDR_WIDTH        = 8,
-    parameter int unsigned INSTR_RDATA_WIDTH = 32
+    parameter int unsigned INSTR_RDATA_WIDTH = 32,
+    // Optional $readmemh image (32-bit words) loaded at elaboration, e.g. to
+    // preload the block RAM for an FPGA build.
+    parameter string       INIT_FILE         = ""
 ) (
     input  logic                         clk_i,
 
@@ -29,28 +34,46 @@ module dp_ram #(
     input  logic [3:0]                   be_b_i
 );
 
-    localparam int unsigned BYTES = 2 ** ADDR_WIDTH;
+    localparam int unsigned WORDS       = 2 ** (ADDR_WIDTH - 2);
+    localparam int unsigned INSTR_WORDS = INSTR_RDATA_WIDTH / 32;
 
-    logic [7:0]            mem [BYTES];
-    logic [ADDR_WIDTH-1:0] addr_a_int;
-    logic [ADDR_WIDTH-1:0] addr_b_int;
+    // no_rw_check leaves a port A read of the word that port B writes in the
+    // same cycle undefined, as in the block RAM; otherwise Yosys duplicates
+    // the memory to return the old data.
+    (* no_rw_check *)
+    logic [31:0]           mem [WORDS];
+    logic [ADDR_WIDTH-3:0] word_a;
+    logic [ADDR_WIDTH-3:0] word_b;
 
-    assign addr_a_int = {addr_a_i[ADDR_WIDTH-1:2], 2'b0};
-    assign addr_b_int = {addr_b_i[ADDR_WIDTH-1:2], 2'b0};
+    initial begin
+        if (INIT_FILE != "")
+            $readmemh(INIT_FILE, mem);
+    end
+
+    assign word_a = addr_a_i[ADDR_WIDTH-1:2];
+    assign word_b = addr_b_i[ADDR_WIDTH-1:2];
 
     always_ff @(posedge clk_i) begin
-        for (int i = 0; i < INSTR_RDATA_WIDTH / 8; i++)
-            rdata_a_o[i*8 +: 8] <= mem[addr_a_int + i];
+        for (int i = 0; i < INSTR_WORDS; i++)
+            rdata_a_o[i*32 +: 32] <= mem[word_a + i];
+    end
 
+    always_ff @(posedge clk_i) begin
         if (en_b_i) begin
             if (we_b_i) begin
                 for (int i = 0; i < 4; i++)
-                    if (be_b_i[i]) mem[addr_b_int + i] <= wdata_b_i[i*8 +: 8];
+                    if (be_b_i[i]) mem[word_b][i*8 +: 8] <= wdata_b_i[i*8 +: 8];
             end else begin
-                for (int i = 0; i < 4; i++)
-                    rdata_b_o[i*8 +: 8] <= mem[addr_b_int + i];
+                rdata_b_o <= mem[word_b];
             end
         end
     end
+
+`ifndef SYNTHESIS
+    initial begin
+        if (INSTR_RDATA_WIDTH % 32 != 0)
+            $fatal(1, "[dp_ram] INSTR_RDATA_WIDTH must be a multiple of 32");
+    end
+`endif
 
 endmodule

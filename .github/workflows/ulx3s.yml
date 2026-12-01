@@ -1,0 +1,80 @@
+name: ULX3S Synthesis and Place & Route
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  SV2V_VERSION: v0.0.13
+  SV2V_SHA256: 552799a1d76cd177b9b4cc63a3e77823a3d2a6eb4ec006569288abeff28e1ff8
+
+jobs:
+  ulx3s:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install Yosys, nextpnr-ecp5 and Project Trellis
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y yosys nextpnr-ecp5 fpga-trellis
+          yosys -V
+          nextpnr-ecp5 --version
+
+      - name: Install sv2v
+        run: |
+          wget -q "https://github.com/zachjs/sv2v/releases/download/${SV2V_VERSION}/sv2v-Linux.zip" -O /tmp/sv2v-Linux.zip
+          echo "${SV2V_SHA256}  /tmp/sv2v-Linux.zip" | sha256sum -c -
+          unzip -q /tmp/sv2v-Linux.zip -d /tmp/sv2v
+          sudo install -m 0755 /tmp/sv2v/sv2v-Linux/sv2v /usr/local/bin/sv2v
+          sv2v --version
+
+      # Builds the firmware that is preloaded into the shared RAM.
+      - name: Install CORE-V toolchain
+        run: |
+          wget -q https://buildbot.embecosm.com/job/corev-gcc-ubuntu2204/47/artifact/corev-openhw-gcc-ubuntu2204-20240530.tar.gz -O /tmp/corev-openhw-gcc.tar.gz
+          sudo mkdir -p /opt/corev
+          sudo tar -xzf /tmp/corev-openhw-gcc.tar.gz -C /opt/corev --strip-components=1
+          /opt/corev/bin/riscv32-corev-elf-gcc --version
+
+      - name: Synthesize for ULX3S
+        run: make synth-ulx3s
+
+      - name: Place and route for ULX3S
+        run: make pnr-ulx3s
+
+      - name: Pack bitstream
+        run: make bit-ulx3s
+
+      - name: Report utilization and timing
+        if: always()
+        run: |
+          if [ -f build/ulx3s/nextpnr.log ]; then
+            {
+              echo '## ULX3S place & route'
+              echo '```'
+              sed -n '/Device utilisation:/,/^Info: *$/p' build/ulx3s/nextpnr.log | tail -n +1 | head -40
+              grep 'Max frequency for clock' build/ulx3s/nextpnr.log | tail -n 1
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ulx3s
+          path: |
+            build/ulx3s/ulx3s_top.stat.txt
+            build/ulx3s/yosys.log
+            build/ulx3s/nextpnr.log
+            build/ulx3s/nextpnr.report.json
+            build/ulx3s/ulx3s_top.bit
+          if-no-files-found: ignore

@@ -15,17 +15,25 @@
 // Shared RAM behind the cluster's instruction and data ports, plus the
 // memory-mapped registers the firmware uses:
 //
-//   0x1000_0000          print a character (simulation only)
+//   0x1000_0000          print a character (tb_char_out: stdout in
+//                        simulation, optionally a UART on uart_tx_o)
 //   0x1500_2000..2084    event unit (barriers, events)
 //   0x2000_0004          exit with the written value
 //
-// Every request is granted immediately and answered in the following cycle.
+// Every request is granted immediately and answered in the following cycle,
+// except a print write, which waits while the UART FIFO is full.
 
 module mm_ram #(
     parameter int unsigned RAM_ADDR_WIDTH    = 16,
     parameter int unsigned INSTR_RDATA_WIDTH = 32,
     parameter int unsigned IRQ_WIDTH         = 32,
-    parameter int unsigned NUM_CORES         = 4
+    parameter int unsigned NUM_CORES         = 4,
+    // Optional $readmemh image (32-bit words) preloaded into the RAM.
+    parameter string       RAM_INIT_FILE     = "",
+    // UART output of the print register (see tb_char_out).
+    parameter bit          UART_ENABLE       = 1'b0,
+    parameter int unsigned UART_CLK_HZ       = 25_000_000,
+    parameter int unsigned UART_BAUD         = 115_200
 ) (
     input  logic                         clk_i,
     input  logic                         rst_ni,
@@ -50,7 +58,10 @@ module mm_ram #(
     input  logic [31:0]                  data_core_id_i,
 
     output logic                         exit_valid_o,
-    output logic [31:0]                  exit_value_o
+    output logic [31:0]                  exit_value_o,
+
+    // Print register output as UART (8N1); idle high without UART_ENABLE.
+    output logic                         uart_tx_o
 );
 
     localparam logic [31:0] MMADDR_PRINT           = 32'h1000_0000;
@@ -86,6 +97,22 @@ module mm_ram #(
     // status (event-wait).
     assign data_is_eu_read         = data_is_eu_evt_wait || data_is_eu_set_barrier;
 
+    // Character output
+    logic print_ready;
+
+    tb_char_out #(
+        .UART_ENABLE(UART_ENABLE),
+        .CLK_HZ     (UART_CLK_HZ),
+        .BAUD       (UART_BAUD)
+    ) char_out_i (
+        .clk_i        (clk_i),
+        .rst_ni       (rst_ni),
+        .write_valid_i(data_access && data_we_i && data_is_print),
+        .write_data_i (data_wdata_i[7:0]),
+        .write_ready_o(print_ready),
+        .uart_tx_o    (uart_tx_o)
+    );
+
     // Exit register
     assign exit_valid_o = data_access && data_we_i && data_is_exit;
     assign exit_value_o = data_wdata_i;
@@ -120,7 +147,8 @@ module mm_ram #(
 
     dp_ram #(
         .ADDR_WIDTH        (RAM_ADDR_WIDTH),
-        .INSTR_RDATA_WIDTH (INSTR_RDATA_WIDTH)
+        .INSTR_RDATA_WIDTH (INSTR_RDATA_WIDTH),
+        .INIT_FILE         (RAM_INIT_FILE)
     ) dp_ram_i (
         .clk_i     (clk_i),
 
@@ -135,8 +163,9 @@ module mm_ram #(
         .be_b_i    (data_be_i)
     );
 
-    // Handshake: grant at once, respond one cycle later. Writes and reads
-    // from anything but RAM and the event unit return zero.
+    // Handshake: grant at once (a print write only while the character
+    // output is ready), respond one cycle later. Writes and reads from
+    // anything but RAM and the event unit return zero.
     typedef enum logic [1:0] {RSP_ZERO, RSP_RAM, RSP_EU} rsp_sel_e;
 
     rsp_sel_e data_rsp_sel_q;
@@ -144,7 +173,7 @@ module mm_ram #(
     logic     instr_rvalid_q;
 
     assign instr_gnt_o = instr_req_i;
-    assign data_gnt_o  = data_req_i;
+    assign data_gnt_o  = data_req_i && !(data_we_i && data_is_print && !print_ready);
 
     always_ff @(posedge clk_i or negedge rst_ni) begin
         if (!rst_ni) begin
@@ -180,14 +209,6 @@ module mm_ram #(
     end
 
 `ifndef SYNTHESIS
-    // Print to stdout
-    always_ff @(posedge clk_i) begin : print_peripheral
-        if (rst_ni && data_access && data_we_i && data_is_print) begin
-            $write("%c", data_wdata_i[7:0]);
-            $fflush();
-        end
-    end
-
     // Unmapped data accesses (including the scratchpad guard gaps, which the
     // cluster routes here) terminate the simulation. CV32E40P has no bus-error
     // input, so this is the testbench's stand-in for an access fault.

@@ -200,7 +200,12 @@ SECTIONS
   .data.rel.ro : { *(.data.rel.ro.local* .gnu.linkonce.d.rel.ro.local.*) *(.data.rel.ro .data.rel.ro.* .gnu.linkonce.d.rel.ro.*) }
   .dynamic        : { *(.dynamic) }
   . = DATA_SEGMENT_RELRO_END (0, .);
-  .data           :
+  /* The initialized data (__DATA_BEGIN__ .. _edata) is loaded at
+     __data_load_start, after .bss, and copied into place by crt0 at every
+     boot, so the program also starts correctly when the RAM holds whatever
+     a previous run left there (e.g. after a reset on an FPGA). The sections
+     up to .sdata follow with the same VMA-LMA offset. */
+  .data           : AT(__data_load_start)
   {
     __DATA_BEGIN__ = .;
     *(.data .data.* .gnu.linkonce.d.*)
@@ -246,6 +251,15 @@ SECTIONS
 		            MAX(__DATA_BEGIN__ + 0x800, __bss_end - 0x800));
   _end = .; PROVIDE (end = .);
   . = DATA_SEGMENT_END (.);
+
+  /* Space for the load image of the initialized data, see .data above; the
+     image itself is part of the .data/.sdata load segment. */
+  __data_load_size = ABSOLUTE(_edata) - ABSOLUTE(__DATA_BEGIN__);
+  .data_load (NOLOAD) : ALIGN(8)
+  {
+    __data_load_start = .;
+    . += __data_load_size;
+  } >ram
 
   /* Heap grows upward towards end of ram. Stacks do not live here; they are
      placed in each core's local scratchpad (see below and crt0.S). */

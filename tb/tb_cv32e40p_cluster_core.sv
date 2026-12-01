@@ -87,6 +87,12 @@ module tb_cv32e40p_cluster_core #(
     tb_mem_types_pkg::tb_mem_req_t local_shared_req [2];
     tb_mem_types_pkg::tb_mem_rsp_t local_shared_rsp [2];
     tb_mem_types_pkg::tb_mem_rsp_t cpu_shared_rsp;
+    tb_mem_types_pkg::tb_mem_req_t arb_shared_req;
+    tb_mem_types_pkg::tb_mem_req_t icache_mem_req;
+    tb_mem_types_pkg::tb_mem_rsp_t icache_mem_rsp;
+    logic                          instr_slice_gnt;
+    tb_mem_types_pkg::tb_mem_rsp_t arb_shared_rsp;
+    logic                          shared_slice_gnt;
     tb_mem_types_pkg::tb_mem_rsp_t dma_shared_rsp;
 
     logic dma_cfg_src_valid;
@@ -186,9 +192,28 @@ module tb_cv32e40p_cluster_core #(
         .flush_i    (icache_flush),
         .core_req_i (core_instr_req),
         .core_rsp_o (core_instr_rsp),
-        .mem_req_o  (instr_req_o),
-        .mem_rsp_i  (instr_rsp_i)
+        .mem_req_o  (icache_mem_req),
+        .mem_rsp_i  (icache_mem_rsp)
     );
+
+    // Register slice towards the shared fetch port, so that no combinational
+    // path runs from this core's fetch logic through the cluster instruction
+    // arbiter into the shared memory.
+    tb_req_slice instr_slice_i (
+        .clk_i      (clk_i),
+        .rst_ni     (rst_ni),
+        .up_req_i   (icache_mem_req),
+        .up_side_i  (1'b0),
+        .up_gnt_o   (instr_slice_gnt),
+        .down_req_o (instr_req_o),
+        .down_side_o(),
+        .down_gnt_i (instr_rsp_i.gnt)
+    );
+
+    always_comb begin
+        icache_mem_rsp     = instr_rsp_i;
+        icache_mem_rsp.gnt = instr_slice_gnt;
+    end
 
     // Addresses in a guard gap are not SPM; they fall through to the shared
     // path, where mm_ram flags them as unmapped.
@@ -238,11 +263,30 @@ module tb_cv32e40p_cluster_core #(
         .req_mask_i (2'b11),
         .req_i      (local_shared_req),
         .rsp_o      (local_shared_rsp),
-        .req_o      (shared_req_o),
-        .rsp_i      (shared_rsp_i),
+        .req_o      (arb_shared_req),
+        .rsp_i      (arb_shared_rsp),
         .req_idx_o  (),
         .req_valid_o()
     );
+
+    // Register slice towards the cluster interconnect, so that no
+    // combinational path runs from this core's address computation through
+    // the cluster arbiter into another core or the shared memory.
+    tb_req_slice shared_slice_i (
+        .clk_i     (clk_i),
+        .rst_ni    (rst_ni),
+        .up_req_i   (arb_shared_req),
+        .up_side_i  (1'b0),
+        .up_gnt_o   (shared_slice_gnt),
+        .down_req_o (shared_req_o),
+        .down_side_o(),
+        .down_gnt_i (shared_rsp_i.gnt)
+    );
+
+    always_comb begin
+        arb_shared_rsp     = shared_rsp_i;
+        arb_shared_rsp.gnt = shared_slice_gnt;
+    end
 
     assign dma_cfg_src_valid = core_data_req && core_data_gnt && core_data_we && (core_data_addr == MMADDR_DMA_SRC);
     assign dma_cfg_dst_valid = core_data_req && core_data_gnt && core_data_we && (core_data_addr == MMADDR_DMA_DST);

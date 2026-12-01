@@ -43,10 +43,24 @@ _start:
 	ori a0, a0, 1 /*vector mode = vectored */
 	csrw mtvec, a0
 
-/* Only hart 0 clears .bss and runs the C library init. The other harts wait
-   for it to finish, then all harts call main. */
+/* Only hart 0 initializes .data and .bss and runs the C library init. The
+   other harts wait for it to finish, then all harts call main. Nothing here
+   relies on the RAM contents left by a previous run. */
 	csrr t0, mhartid
 	bnez t0, .Lhart_wait_init
+
+/* copy the initialized data from its load image (see bsp/link.ld), word by
+   word; up to 3 bytes past _edata land in .sbss, which is cleared below */
+	la a0, __DATA_BEGIN__
+	la a1, __data_load_start
+	la a2, _edata
+1:	bgeu a0, a2, 2f
+	lw t0, 0(a1)
+	sw t0, 0(a0)
+	addi a0, a0, 4
+	addi a1, a1, 4
+	j 1b
+2:
 
 /* clear the bss segment */
 	la a0, _edata

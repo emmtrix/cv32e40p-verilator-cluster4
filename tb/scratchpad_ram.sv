@@ -17,24 +17,24 @@ module scratchpad_ram #(
     output logic [31:0]             rdata_o
 );
 
-    localparam int unsigned NUM_BYTES = 2**ADDR_WIDTH;
+    localparam int unsigned NUM_WORDS = 2**(ADDR_WIDTH-2);
 
-    logic [7:0]              mem [NUM_BYTES];
-    logic [ADDR_WIDTH-1:0]   addr_aligned;
+    // Word-organized storage with byte-enable writes, which FPGA synthesis
+    // maps to block RAM.
+    logic [31:0]           mem [NUM_WORDS];
+    logic [ADDR_WIDTH-3:0] word;
 
-    always_comb addr_aligned = {addr_i[ADDR_WIDTH-1:2], 2'b0};
+    always_comb word = addr_i[ADDR_WIDTH-1:2];
 
     always @(posedge clk_i) begin
         if (en_i) begin
             if (we_i) begin
-                if (be_i[0]) mem[addr_aligned    ] <= wdata_i[ 7: 0];
-                if (be_i[1]) mem[addr_aligned + 1] <= wdata_i[15: 8];
-                if (be_i[2]) mem[addr_aligned + 2] <= wdata_i[23:16];
-                if (be_i[3]) mem[addr_aligned + 3] <= wdata_i[31:24];
+                for (int i = 0; i < 4; i++) begin
+                    if (be_i[i]) mem[word][i*8 +: 8] <= wdata_i[i*8 +: 8];
+                end
             end
 
-            rdata_o <= {mem[addr_aligned + 3], mem[addr_aligned + 2],
-                        mem[addr_aligned + 1], mem[addr_aligned    ]};
+            rdata_o <= mem[word];
         end
     end
 
