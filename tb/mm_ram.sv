@@ -959,6 +959,9 @@ module mm_ram
       .irq_pc_id_i       ( pc_core_id_i                                 ),
       .irq_pc_trig_i     ( rnd_stall_regs[13]                           )
     );
+`else
+    // The reduced testbench has no random interrupt generator.
+    assign rnd_irq = 1'b0;
 `endif
 
 endmodule // ram
